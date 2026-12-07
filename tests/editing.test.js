@@ -268,3 +268,21 @@ test('plan sheets: exact scale, pages and labels', async () => {
   assert.ok(Math.abs(Math.max(...xs) - Math.min(...xs) - 62) < 0.05, String(Math.max(...xs) - Math.min(...xs)));
   assert.equal(buildSheets({ floors: [{ ...floor, walls: [] }], ppm: 50, title: 't' }), null);
 });
+
+test('a wall bent into an arc keeps its ends and passes through the bulge', async () => {
+  const { arcWall } = await import('../src/lib/geometry.js');
+  let n = 0;
+  const w = { id: 'w', x1: 0, y1: 0, x2: 100, y2: 0, thickness: 6, kind: 'exterior', facade: 'brick' };
+  for (const bulge of [20, -20, 70]) {
+    const parts = arcWall(w, bulge, 10, () => `n${n++}`);
+    assert.ok(parts.length >= 6);
+    assert.deepEqual([parts[0].x1, parts[0].y1], [0, 0]);
+    assert.deepEqual([parts.at(-1).x2, parts.at(-1).y2], [100, 0]);
+    for (let i = 1; i < parts.length; i++) assert.deepEqual([parts[i].x1, parts[i].y1], [parts[i - 1].x2, parts[i - 1].y2], 'a chain');
+    // Left of +x is −y (−dy, dx) = (0, 1)? (−0, 1): +y. The middle of the chain is at the bulge.
+    const ys = parts.flatMap((p) => [p.y1, p.y2]);
+    const far = bulge > 0 ? Math.max(...ys) : Math.min(...ys);
+    assert.ok(Math.abs(far - bulge) < 1.5, `${far} vs ${bulge}`);
+    assert.ok(parts.every((p) => p.kind === 'exterior' && p.facade === 'brick' && p.thickness === 6));
+  }
+});

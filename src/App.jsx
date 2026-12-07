@@ -5,7 +5,7 @@ import * as engine from './lib/engine.js';
 import { pickPlanFile, pickProjectFile, planToCanvas, imageToCanvas, loadImageUrl, saveFile, savePdf, isElectron, writeProject, canQuickSave } from './lib/files.js';
 import { buildSheets, PAPERS, SCALES } from './lib/printplan.js';
 import { newId } from './detection/core.js';
-import { roomColor, fmtArea, len, drawingScale, resizeWall, openingSpan, placeOpening, sideName, classifyWalls, findGaps, closeGaps } from './lib/geometry.js';
+import { arcWall, roomColor, fmtArea, len, drawingScale, resizeWall, openingSpan, placeOpening, sideName, classifyWalls, findGaps, closeGaps } from './lib/geometry.js';
 import { newLevel, levelName, floorAbove, levelWallHeight, levelElevations } from './lib/levels.js';
 import { FURNITURE, FURNITURE_TYPES, rotateItem } from './lib/furniture.js';
 import { TEMPLATES, WALL_DEFAULTS, templatePage, buildTemplate } from './lib/templates.js';
@@ -734,6 +734,14 @@ export default function App() {
   };
   const openRoomId = openRoom && openRoom.level === li ? labelAt(roomsData.labels, openRoom.x, openRoom.y) : 0;
 
+  /** Bend the selected wall into an arc (bulge in metres, to its left or right), as a chain of short walls. */
+  const bendWall = (m) => {
+    if (!selWall || !m) return;
+    const parts = arcWall(selWall, m * ppm, 0.4 * ppm, newId);
+    commit(doc.walls.flatMap((w) => (w.id === selWall.id ? parts : [w])), doc.openings);
+    setSelection(parts.map((p) => ({ kind: 'wall', id: p.id })));
+    notify(`Bent into an arc of ${parts.length} pieces. They stay selected together; Ctrl+Z undoes it.`);
+  };
   const updateWall = (patch) => commit(doc.walls.map((w) => (w.id === selWall.id ? { ...w, ...patch } : w)), doc.openings);
   const updateOpening = (patch) => commit(doc.walls, doc.openings.map((o) => (o.id === selOpening.id ? { ...o, ...patch } : o)));
   const updateItem = (fn) => commit(doc.walls, doc.openings, doc.items.map((x) => (x.id === selItem.id ? fn(x) : x)));
@@ -1010,6 +1018,7 @@ export default function App() {
                     </div>
                     <NumField label="Thickness (m)" value={+(selWall.thickness / ppm).toFixed(3)} step={0.01} min={0.02}
                       onCommit={(v) => updateWall({ thickness: Math.max(1, v * ppm) })} />
+                    <BendField length={len(selWall) / ppm} onBend={bendWall} />
                     {selWall.kind === 'exterior' && <FacadePicker label="Outside finish" value={selWall.facade || ''} building={settings.facade} onPick={setWallsFacade} />}
                     <button className="wide danger" onClick={() => deleteSelection()}>Delete wall</button>
                   </>
@@ -1500,6 +1509,20 @@ function Slider({ label, value, min, max, step, onChange, fmt = (v) => v, auto, 
       </span>
       <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(parseFloat(e.target.value))} />
     </label>
+  );
+}
+
+/** Bend a wall into an arc: how far its middle moves out, to one side or the other. */
+function BendField({ length, onBend }) {
+  const [m, setM] = useState(Math.min(1, +(length / 4).toFixed(2)));
+  return (
+    <div className="field"><span>Curve it (bulge in m)</span>
+      <div className="seg full">
+        <input type="number" step={0.1} min={0.05} value={m} onChange={(e) => setM(parseFloat(e.target.value) || 0)} style={{ width: '4.5em' }} />
+        <button onClick={() => onBend(m)} title="Bend to the left of the wall's direction">◜ One side</button>
+        <button onClick={() => onBend(-m)} title="Bend to the other side">◟ Other side</button>
+      </div>
+    </div>
   );
 }
 

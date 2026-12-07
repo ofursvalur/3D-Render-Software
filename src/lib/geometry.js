@@ -408,3 +408,32 @@ export function closeGaps(walls, gaps) {
   }
   return [...walls.map((w) => moved.get(w.id)), ...added];
 }
+
+// ---------------------------------------------------------------- curved walls
+
+/**
+ * A straight wall bent into an arc through its two ends, as a chain of short straight walls (so rooms,
+ * 3D and IFC treat it like any other wall). bulge: how far the middle of the arc moves out from the
+ * straight line, in px, to the wall's left (from end 1 to end 2: positive is (−dy, dx)) or right (negative).
+ * piece: about how long each straight piece is, in px. Returns the new walls (ids from newId).
+ */
+export function arcWall(w, bulge, piece, newId) {
+  const c = Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
+  if (!c || Math.abs(bulge) < 1e-6) return [w];
+  const ux = (w.x2 - w.x1) / c, uy = (w.y2 - w.y1) / c, nx = -uy, ny = ux;
+  const R = (c * c / 4 + bulge * bulge) / (2 * Math.abs(bulge));
+  const mx = (w.x1 + w.x2) / 2, my = (w.y1 + w.y2) / 2;
+  const off = bulge - Math.sign(bulge) * R;
+  const cx = mx + nx * off, cy = my + ny * off;
+  const a1 = Math.atan2(w.y1 - cy, w.x1 - cx);
+  // Central angle from the sagitta: tan(θ/4) = 2·bulge/c. Its sign follows the bulge side.
+  let D = 4 * Math.atan((2 * Math.abs(bulge)) / c);
+  const at = (t, d) => [cx + R * Math.cos(a1 + d * t), cy + R * Math.sin(a1 + d * t)];
+  const [hx, hy] = at(0.5, D);
+  if (Math.hypot(hx - (mx + nx * bulge), hy - (my + ny * bulge)) > Math.hypot(at(0.5, -D)[0] - (mx + nx * bulge), at(0.5, -D)[1] - (my + ny * bulge))) D = -D;
+  const n = Math.max(6, Math.min(64, Math.round((R * Math.abs(D)) / Math.max(1, piece))));
+  const pts = Array.from({ length: n + 1 }, (_, i) => (i === 0 ? [w.x1, w.y1] : i === n ? [w.x2, w.y2] : at(i / n, D)));
+  const { id: _id, ...rest } = w;
+  // Pieces meet at an angle: let each one run on by half its thickness so the joints close.
+  return pts.slice(0, -1).map((p, i) => ({ ...rest, id: newId('w'), x1: p[0], y1: p[1], x2: pts[i + 1][0], y2: pts[i + 1][1], extendEnds: true }));
+}
