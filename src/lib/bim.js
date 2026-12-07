@@ -39,6 +39,8 @@ export const ITEM_CLASS = {
   hedge:    { ifc: 'IfcGeographicElement', type: 'USERDEFINED', h: 1.3 },
   paving:   { ifc: 'IfcSlab', type: 'USERDEFINED', h: 0.03 },
   path:     { ifc: 'IfcSlab', type: 'USERDEFINED', h: 0.05 },
+  note: null,
+  dim: null,
   bench:    { ifc: 'IfcFurniture', type: 'USERDEFINED', h: 0.8 },
   lamp:     { ifc: 'IfcLightFixture', type: 'POINTSOURCE', h: 4.0 },
   car:      null,

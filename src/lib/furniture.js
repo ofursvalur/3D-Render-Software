@@ -34,10 +34,15 @@ export const FURNITURE = {
   path:     { name: 'Path',            icon: '〰', w: 1.2, d: 1.2,  h: 0.05, color: '#b9b5ad', site: true, drawn: true },
   lamp:     { name: 'Street lamp',     icon: '💡', w: 0.3, d: 0.3,  h: 4.0, color: '#3b3d42', site: true },
   // One of your own GLB models (item.model is its id in the project; see usermodels.js). Not in the list itself.
+  // Notes and dimensions: on the plan and the printed sheets only.
+  note:     { name: 'Text',            icon: '𝐓', w: 1.0, d: 0.35, h: 0,   color: '#333', note: true },
+  dim:      { name: 'Dimension',       icon: '↔', w: 1.0, d: 0.3,  h: 0,   color: '#333', note: true, drawn: true },
   model:    { name: '3D model',        icon: '📦', w: 1.0, d: 1.0,  h: 1.0, color: '#9aa0a8', user: true },
 };
 /** Outside items: not snapped to walls, drawn as plants, cars and people. */
 export const isSite = (type) => !!FURNITURE[type]?.site;
+/** Notes and dimensions: drawn on plans only, never in 3D or IFC. */
+export const isNote = (type) => !!FURNITURE[type]?.note;
 
 /** A number 0..1 from an item's id, so each tree, car or person gets its own look, the same every time. */
 export function itemSeed(id) {
@@ -89,7 +94,7 @@ export function hitItem(px, py, items, tol = 0) {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
     const [lx, ly] = toLocal(it, px, py);
-    if (it.type === 'path') { if (nearLine(lx, ly, it.pts || [], (it.pw || 0) / 2 + tol)) return it; continue; }
+    if (it.type === 'path' || it.type === 'dim') { if (nearLine(lx, ly, it.pts || [], (it.pw || 0) / 2 + tol)) return it; continue; }
     if (Math.abs(lx) <= it.w / 2 + tol && Math.abs(ly) <= it.d / 2 + tol) return it;
   }
   return null;

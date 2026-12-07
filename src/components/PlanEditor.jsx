@@ -5,7 +5,8 @@ import { userModel, modelName } from '../lib/usermodels.js';
 import { itemStairs, treadLines, flightCorners } from '../lib/stairs.js';
 import { openingStyle } from '../lib/openings.js';
 import { makePath, pathPoints, bandOutline, pathSurface } from '../lib/paths.js';
-import { FURNITURE, newItem, hitItem, snapItem, snapToWalls, stairRails, balconyRails, arrivesInside, isSite } from '../lib/furniture.js';
+import { makeNote, makeDim, dimText } from '../lib/notes.js';
+import { FURNITURE, newItem, hitItem, snapItem, snapToWalls, stairRails, balconyRails, arrivesInside, isSite, isNote } from '../lib/furniture.js';
 import { doorSwing } from '../lib/geometry.js';
 import { selSet, selKey, boxSelect, moveParts } from '../lib/selection.js';
 
@@ -36,7 +37,7 @@ export default function PlanEditor({
     const p = props.current;
     if (free) return [x, y];
     const g = snapItem(it, x, y, p.snapPx);
-    if (isSite(it.type)) return g; // trees, cars and people do not stick to walls
+    if (isSite(it.type) || isNote(it.type)) return g; // trees, cars, people and notes do not stick to walls
     return snapToWalls(it, g[0], g[1], [...p.walls, ...p.openings], Math.max(0.25 * p.ppm, 8 / view.current.scale));
   };
 
@@ -145,22 +146,26 @@ export default function PlanEditor({
       for (const b of balconies) for (const e of balconyRails(b, p.walls, balconies, stairsBelow, p.ppm)) { ctx.beginPath(); ctx.moveTo(e.x1, e.y1); ctx.lineTo(e.x2, e.y2); ctx.stroke(); }
       ctx.restore();
     }
-    if (p.tool === 'furniture' && p.itemType === 'path') {
-      // The path being drawn, with the next stretch to the cursor.
+    if (p.tool === 'furniture' && FURNITURE[p.itemType]?.drawn) {
+      // The path or dimension being drawn, with the next stretch to the cursor.
       const pts = [...(pathDraft.current || []), ...(ghost.current ? [pathPoint(ghost.current)] : [])];
       const pw = pathOpts0(p).pw;
-      if (pts.length >= 2) {
+      if (p.itemType === 'dim') {
+        if (pts.length >= 2) drawDimLine(ctx, pts[0], pts[1], px, p.ppm, '#c2410c');
+      } else if (pts.length >= 2) {
         const o = bandOutline(pts, pw);
         ctx.globalAlpha = 0.6; ctx.fillStyle = pathSurface(pathOpts0(p).surface).color;
         ctx.beginPath(); o.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); ctx.fill();
         ctx.globalAlpha = 1;
       }
-      ctx.strokeStyle = '#c2410c'; ctx.lineWidth = 1.5 * px; ctx.setLineDash([4 * px, 3 * px]);
-      ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke(); ctx.setLineDash([]);
+      if (p.itemType !== 'dim') {
+        ctx.strokeStyle = '#c2410c'; ctx.lineWidth = 1.5 * px; ctx.setLineDash([4 * px, 3 * px]);
+        ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke(); ctx.setLineDash([]);
+      }
       ctx.fillStyle = '#c2410c';
       for (const [x, y] of pathDraft.current || []) { ctx.beginPath(); ctx.arc(x, y, 3 * px, 0, Math.PI * 2); ctx.fill(); }
     } else if (p.tool === 'furniture' && ghost.current && !drag.current && FURNITURE[p.itemType] && (p.itemType !== 'model' || p.itemModel)) {
-      const g = newItem(p.itemType, 0, 0, p.ppm, p.itemRot, p.itemModel);
+      const g = p.itemType === 'note' ? makeNote('ghost', 0, 0, p.ppm, 'Text', undefined, p.itemRot) : newItem(p.itemType, 0, 0, p.ppm, p.itemRot, p.itemModel);
       [g.x, g.y] = placeItem(g, ghost.current[0], ghost.current[1], ghost.current.free);
       ctx.globalAlpha = 0.6; drawItem(ctx, g, px, false, true, p.ppm); ctx.globalAlpha = 1;
     }
@@ -479,18 +484,19 @@ export default function PlanEditor({
       }
       return;
     }
-    if (p.tool === 'furniture' && p.itemType === 'path') {
+    if (p.tool === 'furniture' && FURNITURE[p.itemType]?.drawn) {
       const q = pathPoint(e.shiftKey ? Object.assign(pt, { free: true }) : pt);
       const d0 = pathDraft.current;
       const last = d0?.[d0.length - 1];
       if (last && Math.hypot(q[0] - last[0], q[1] - last[1]) < 2 / view.current.scale) return; // the second click of a double-click
       pathDraft.current = [...(d0 || []), q];
+      if (p.itemType === 'dim' && pathDraft.current.length === 2) { finishPath(); return; } // a dimension has two ends
       draw();
       return;
     }
     if (p.tool === 'furniture') {
       if (!FURNITURE[p.itemType] || (p.itemType === 'model' && !p.itemModel)) return;
-      const it = newItem(p.itemType, 0, 0, p.ppm, p.itemRot, p.itemModel);
+      const it = p.itemType === 'note' ? makeNote(newId('f'), 0, 0, p.ppm, 'Text', undefined, p.itemRot) : newItem(p.itemType, 0, 0, p.ppm, p.itemRot, p.itemModel);
       [it.x, it.y] = placeItem(it, pt[0], pt[1], e.shiftKey);
       it.x = r1(it.x); it.y = r1(it.y);
       onCommit(walls, openings, [...p.items, it]);
@@ -505,6 +511,11 @@ export default function PlanEditor({
   /** A point of a path being drawn: on the grid unless Shift is held. */
   const pathPoint = (pt) => {
     const p = props.current;
+    if (!pt.free && p.itemType === 'dim') {
+      // Dimensions catch the ends of walls, doors and windows first.
+      const q = snapPoint(pt[0], pt[1], [...p.walls, ...p.openings], 10 / view.current.scale);
+      if (q[0] !== pt[0] || q[1] !== pt[1]) return q;
+    }
     return pt.free || !p.snapPx ? [r1(pt[0]), r1(pt[1])] : snapToGrid(pt[0], pt[1], p.snapPx);
   };
 
@@ -515,7 +526,7 @@ export default function PlanEditor({
     pathDraft.current = null;
     if (!pts || pts.length < 2) { draw(); return; }
     const o = pathOpts0(p);
-    const it = makePath(newId('f'), pts, o.pw, o.surface);
+    const it = p.itemType === 'dim' ? makeDim(newId('f'), pts[0], pts[pts.length - 1], p.ppm) : makePath(newId('f'), pts, o.pw, o.surface);
     onCommit(p.walls, p.openings, [...p.items, it]);
     onSelect({ kind: 'item', id: it.id });
   };
@@ -644,7 +655,7 @@ export default function PlanEditor({
   // Double-click inside a room: select the room with its walls, doors, windows and furniture.
   const onDoubleClick = (e) => {
     const p = props.current;
-    if (p.tool === 'furniture' && p.itemType === 'path') { finishPath(); return; }
+    if (p.tool === 'furniture' && FURNITURE[p.itemType]?.drawn) { finishPath(); return; }
     if (p.tool !== 'select' || !labels || !plan || !onRoomPick) return;
     const pt = toPlan(e);
     if (pick(pt, 6 / view.current.scale)) return;
@@ -700,6 +711,38 @@ function typedEnd(d, ppm) {
 
 const pathOpts0 = (p) => ({ pw: p.pathOpts?.pw || 1.2 * p.ppm, surface: p.pathOpts?.surface || 'paving' });
 
+/** A dimension line from a to b: ticks at the ends and its length above the middle. */
+function drawDimLine(ctx, a, b, px, ppm, color) {
+  const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (L < 1e-6) return;
+  const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L, t = 5 * px;
+  ctx.save();
+  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.2 * px;
+  ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+  // Architectural ticks: short slashes at 45°.
+  for (const [x, y] of [a, b]) { ctx.moveTo(x - (ux - uy) * t, y - (uy + ux) * t); ctx.lineTo(x + (ux - uy) * t, y + (uy + ux) * t); }
+  ctx.stroke();
+  let ang = Math.atan2(uy, ux);
+  if (ang > Math.PI / 2) ang -= Math.PI; else if (ang <= -Math.PI / 2) ang += Math.PI;
+  ctx.translate((a[0] + b[0]) / 2, (a[1] + b[1]) / 2); ctx.rotate(ang);
+  ctx.font = `600 ${12 * px}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+  ctx.fillText(dimText(L, ppm), 0, -3 * px);
+  ctx.restore();
+}
+
+/** A text note: its text in the box, turned with the item but never upside down. */
+function drawNote(ctx, it, px, selected, hovered) {
+  ctx.save();
+  ctx.translate(it.x, it.y);
+  const r = (((it.rot || 0) % 360) + 360) % 360;
+  ctx.rotate(((r > 90 && r <= 270 ? r - 180 : r) * Math.PI) / 180);
+  if (selected || hovered) { ctx.strokeStyle = selected ? '#e0a800' : '#c2410c'; ctx.lineWidth = 1.2 * px; ctx.setLineDash([3 * px, 2 * px]); ctx.strokeRect(-it.w / 2, -it.d / 2, it.w, it.d); ctx.setLineDash([]); }
+  ctx.fillStyle = '#1f2329'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `600 ${it.d / 1.3}px system-ui, sans-serif`;
+  ctx.fillText(it.text || '', 0, 0, it.w);
+  ctx.restore();
+}
+
 /** A drawn path: the band along its points in its surface colour. */
 function drawPathItem(ctx, it, px, selected, hovered) {
   const o = bandOutline(pathPoints(it), it.pw);
@@ -716,6 +759,8 @@ function drawPathItem(ctx, it, px, selected, hovered) {
 function drawItem(ctx, it, px, selected, hovered, ppm = 50) {
   const f = FURNITURE[it.type] || { name: it.type };
   if (it.type === 'path') return drawPathItem(ctx, it, px, selected, hovered);
+  if (it.type === 'dim') { const [a, b] = pathPoints(it); return drawDimLine(ctx, a, b, px, ppm, selected ? '#e0a800' : hovered ? '#c2410c' : '#2b2f36'); }
+  if (it.type === 'note') return drawNote(ctx, it, px, selected, hovered);
   if (f.site) return drawSiteItem(ctx, it, px, selected, hovered, ppm);
   if (it.type === 'model') return drawModelItem(ctx, it, px, selected, hovered);
   const w = it.w, d = it.d, x0 = -w / 2, y0 = -d / 2;

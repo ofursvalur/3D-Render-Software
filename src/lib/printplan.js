@@ -4,7 +4,8 @@ import { doorSwing } from './geometry.js';
 import { userModel, modelName } from './usermodels.js';
 import { itemStairs, treadLines, flightCorners } from './stairs.js';
 import { openingStyle } from './openings.js';
-import { bandOutline, pathSurface } from './paths.js';
+import { bandOutline, pathSurface, pathPoints } from './paths.js';
+import { dimensionChains } from './dimchain.js';
 import { FURNITURE, itemHalf, stairRails, balconyRails, arrivesInside, fromLocal } from './furniture.js';
 
 export const PAPERS = { A4: [297, 210], A3: [420, 297], A2: [594, 420] }; // landscape, mm
@@ -19,7 +20,7 @@ export function levelExtent(lv, withItems = true) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   const add = (x, y, px = 0, py = px) => { x0 = Math.min(x0, x - px); y0 = Math.min(y0, y - py); x1 = Math.max(x1, x + px); y1 = Math.max(y1, y + py); };
   for (const s of [...lv.walls, ...lv.openings]) { add(s.x1, s.y1, s.thickness / 2); add(s.x2, s.y2, s.thickness / 2); }
-  if (withItems) for (const it of lv.items || []) { const [hx, hy] = itemHalf(it); add(it.x, it.y, hx, hy); }
+  for (const it of lv.items || []) if (withItems || FURNITURE[it.type]?.note) { const [hx, hy] = itemHalf(it); add(it.x, it.y, hx, hy); }
   return x1 < x0 ? null : [x0, y0, x1, y1];
 }
 
@@ -59,8 +60,8 @@ const n = (v) => Math.round(v * 100) / 100;
  * floors: [{ name, walls, openings, items, rooms: [{id, areaPx, label}], roomNames: {id: name} }]
  * Returns { html, paper, scale, fit, pages }.
  */
-export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto', furniture = true, lengths = true, date = new Date() }) {
-  const ext = floors.map(levelExtent);
+export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto', furniture = true, lengths = true, chains = true, date = new Date() }) {
+  const ext = floors.map((lv) => levelExtent(lv, furniture)); // (not map(levelExtent): the index would be taken for withItems)
   const all = ext.filter(Boolean);
   if (!all.length) return null;
   // Same scale on every page; size from the largest floor.
@@ -89,6 +90,7 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
     // Furniture (under the walls).
     if (furniture) {
       for (const it of lv.items || []) {
+        if (FURNITURE[it.type]?.note) continue; // drawn with the dimensions below
         if (it.type === 'path') {
           // Rotated with the item already: drawn in plan coordinates.
           const o = bandOutline(it.pts || [], it.pw || 0);
@@ -194,7 +196,7 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
     }
 
     // Overall dimensions of the walls (outer faces): width above, depth on the left.
-    const wb = levelExtent(lv, false) || e;
+    const wb = levelExtent({ ...lv, items: [] }, false) || e; // the walls only
     const [ex0, ey0, ex1, ey1] = [X(wb[0]), Y(wb[1]), X(wb[2]), Y(wb[3])];
     const dimH = (x0, x1, y, label) => `<g class="dim"><line x1="${x0}" y1="${y}" x2="${x1}" y2="${y}"/><line x1="${x0}" y1="${n(y - 1.5)}" x2="${x0}" y2="${n(y + 1.5)}"/><line x1="${x1}" y1="${n(y - 1.5)}" x2="${x1}" y2="${n(y + 1.5)}"/>`
       + `<line class="ext" x1="${x0}" y1="${n(y + 1.5)}" x2="${x0}" y2="${n(ey0 - 1)}"/><line class="ext" x1="${x1}" y1="${n(y + 1.5)}" x2="${x1}" y2="${n(ey0 - 1)}"/>`
@@ -205,6 +207,34 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
     out.push(dimH(ex0, ex1, n(Math.min(ey0, Y(e[1])) - 9), `${f2((wb[2] - wb[0]) / ppm)} m`));
     out.push(dimV(ey0, ey1, n(Math.min(ex0, X(e[0])) - 9), `${f2((wb[3] - wb[1]) / ppm)} m`));
 
+    // Dimension chains: corners and the edges of doors and windows along each side, inside the overall dimensions.
+    if (chains) {
+      const ch = dimensionChains(lv.walls, lv.openings);
+      const chain = (vals, at, face, horiz) => {
+        const m = vals.map((v) => (horiz ? X(v) : Y(v)));
+        const g = ['<g class="dim chain">'];
+        const L = (a, b, c, d, cls = '') => g.push(`<line${cls} x1="${n(horiz ? a : b)}" y1="${n(horiz ? b : a)}" x2="${n(horiz ? c : d)}" y2="${n(horiz ? d : c)}"/>`);
+        L(m[0], at, m[m.length - 1], at);
+        const toward = Math.sign(face - at);
+        for (const v of m) {
+          L(v - 0.8, at + 0.8, v + 0.8, at - 0.8); // a slash tick
+          L(v, at - toward * 0.8, v, face - toward * 1, ' class="ext"');
+        }
+        for (let j = 1; j < m.length; j++) {
+          const len = Math.abs(m[j] - m[j - 1]), txt = f2(Math.abs(vals[j] - vals[j - 1]) / ppm);
+          if (len < txt.length * 1.25 + 0.6) continue; // too short to label
+          const c = (m[j] + m[j - 1]) / 2;
+          g.push(horiz ? `<text x="${n(c)}" y="${n(at - 0.9)}">${txt}</text>` : `<text transform="translate(${n(at - 0.9)} ${n(c)}) rotate(-90)">${txt}</text>`);
+        }
+        g.push('</g>');
+        out.push(g.join(''));
+      };
+      if (ch.top.length) chain(ch.top, Math.min(ey0, Y(e[1])) - 4.5, ey0, true);
+      if (ch.bottom.length) chain(ch.bottom, Math.max(ey1, Y(e[3])) + 6, ey1, true);
+      if (ch.left.length) chain(ch.left, Math.min(ex0, X(e[0])) - 4.5, ex0, false);
+      if (ch.right.length) chain(ch.right, Math.max(ex1, X(e[2])) + 6, ex1, false);
+    }
+
     // Rooms: name and area.
     let total = 0;
     for (const r of lv.rooms || []) {
@@ -214,6 +244,24 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
       const x = X(r.label[0]), y = Y(r.label[1]);
       if (name) out.push(`<text class="rname" x="${x}" y="${n(y - 0.6)}">${esc(name)}</text><text class="rarea" x="${x}" y="${n(y + 3.2)}">${a.toFixed(1)} m²</text>`);
       else out.push(`<text class="rarea" x="${x}" y="${n(y + 1)}">${a.toFixed(1)} m²</text>`);
+    }
+
+    // Notes and dimension lines (also when furniture is left out).
+    for (const it of lv.items || []) {
+      if (it.type === 'note' && it.text) {
+        const r = (((it.rot || 0) % 360) + 360) % 360, a = r > 90 && r <= 270 ? r - 180 : r;
+        out.push(`<text class="note" transform="translate(${X(it.x)} ${Y(it.y)}) rotate(${a})" y="${n((it.d / 1.3) * k * 0.35)}" font-size="${n((it.d / 1.3) * k)}">${esc(it.text)}</text>`);
+      } else if (it.type === 'dim') {
+        const [a, b] = pathPoints(it);
+        const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (L < 1e-6) continue;
+        const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L;
+        let ang = (Math.atan2(uy, ux) * 180) / Math.PI;
+        if (ang > 90) ang -= 180; else if (ang <= -90) ang += 180;
+        const tk = ([x, y]) => `<line x1="${n(X(x) - (ux - uy) * 0.8)}" y1="${n(Y(y) - (uy + ux) * 0.8)}" x2="${n(X(x) + (ux - uy) * 0.8)}" y2="${n(Y(y) + (uy + ux) * 0.8)}"/>`;
+        out.push(`<g class="dim"><line x1="${X(a[0])}" y1="${Y(a[1])}" x2="${X(b[0])}" y2="${Y(b[1])}"/>${tk(a)}${tk(b)}`
+          + `<text transform="translate(${n(X((a[0] + b[0]) / 2))} ${n(Y((a[1] + b[1]) / 2))}) rotate(${n(ang)})" y="-0.9">${f2(L / ppm)}</text></g>`);
+      }
     }
 
     // Title block and scale bar.
@@ -262,6 +310,8 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
     .len { font-size: 2.2px; fill: #333; text-anchor: middle; }
     .dim line { stroke: #333; stroke-width: 0.15; }
     .dim line.ext { stroke: #888; stroke-width: 0.1; }
+    .dim.chain text { font-size: 2.2px; font-weight: 400; }
+    .note { fill: #111; text-anchor: middle; font-weight: 600; }
     .dim text { font-size: 2.8px; fill: #111; text-anchor: middle; font-weight: 600; }
     .rname { font-size: 3.2px; font-weight: 700; fill: #111; text-anchor: middle; }
     .rarea { font-size: 2.6px; fill: #333; text-anchor: middle; }

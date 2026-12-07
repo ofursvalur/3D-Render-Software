@@ -4,6 +4,7 @@ import Viewer3DView from './components/Viewer3DView.jsx';
 import * as engine from './lib/engine.js';
 import { pickPlanFile, pickProjectFile, planToCanvas, imageToCanvas, loadImageUrl, saveFile, savePdf, isElectron, writeProject, canQuickSave } from './lib/files.js';
 import { buildSheets, PAPERS, SCALES } from './lib/printplan.js';
+import { buildSchedules, scheduleHtml, scheduleXlsx } from './lib/schedule.js';
 import { newId } from './detection/core.js';
 import { arcWall, roomColor, fmtArea, len, drawingScale, resizeWall, openingSpan, placeOpening, sideName, classifyWalls, findGaps, closeGaps } from './lib/geometry.js';
 import { newLevel, levelName, floorAbove, levelWallHeight, levelElevations } from './lib/levels.js';
@@ -19,6 +20,7 @@ import { FLOOR_FINISHES, WALL_PAINTS, DEFAULT_WALL, floorFinish, FACADES, DEFAUL
 import { drawFinish } from './lib/textures.js';
 import { STAIR_SHAPES, STAIR_STYLES, stairOptions } from './lib/stairs.js';
 import { PATH_SURFACES, setPathWidth, lineLength } from './lib/paths.js';
+import { noteBox, NOTE_SIZE } from './lib/notes.js';
 import { sunDirection, describeSun } from './lib/sun.js';
 import { DOOR_STYLES, WINDOW_STYLES, openingStyle, openingHeights } from './lib/openings.js';
 import { setUserModels, toBase64, fromBase64, modelHeight } from './lib/usermodels.js';
@@ -634,6 +636,21 @@ export default function App() {
     } finally { setBusy(''); }
   }, [plan, levels, roomsAll, roomInfoAll, settings, ppm, baseName, calibrated, notify]);
 
+  /** Room schedule and area report, from the same building model as the IFC export. */
+  const [schedule, setSchedule] = useState(null);
+  const openSchedule = useCallback(() => {
+    if (!plan) return;
+    if (roomsAll.length < levels.length) return notify('Still working out the rooms; try again in a moment.');
+    try {
+      const model = buildModel({ name: baseName, levels, rooms: roomsAll, roomInfo: roomInfoAll, settings, ppm, width: plan.width, height: plan.height });
+      const sc = buildSchedules(model);
+      setSchedule({ sc, html: scheduleHtml(sc, { title: baseName, estimated: !calibrated }) });
+    } catch (e) {
+      console.error(e);
+      notify('Could not make the report: ' + e.message);
+    }
+  }, [plan, levels, roomsAll, roomInfoAll, settings, ppm, baseName, calibrated, notify]);
+
   /** High-quality (path-traced) picture of the 3D view. It can be stopped early; it keeps what it has. */
   const hqAbort = useRef(null);
   const [hqProgress, setHqProgress] = useState(null); // { stage, done } while rendering
@@ -903,6 +920,7 @@ export default function App() {
           <button onClick={() => setAskPrint(true)} disabled={!plan} title="Print the 2D plan to scale, or save it as PDF (Ctrl+Shift+P)" aria-label="Print plan or save as PDF">🖨</button>
           <button onClick={exportPNG} disabled={!plan} title="Render the 3D view as a large image (PNG, 2560 px)">📷</button>
           <button onClick={exportHQ} disabled={!plan || !!hqProgress} title="High-quality render of the 3D view: real reflections, light bouncing between surfaces and daylight from the sky (path tracing). Takes one to a few minutes.">📷✨</button>
+          <button onClick={openSchedule} disabled={!plan} title="Room schedule and area report: rooms, floor areas, doors and windows, walls. Save it as PDF or for Excel.">📋 Areas</button>
           <button onClick={exportIFC} disabled={!plan} title="Export a BIM model (IFC) with walls, doors, windows, rooms, floors and roof, for Revit, ArchiCAD, BricsCAD and IFC viewers (Ctrl+Shift+E)">⬇ IFC</button>
           <button className="primary" onClick={exportGLB} disabled={!plan} title="Export the 3D model as GLB, for Blender, SketchUp and others">⬇ Export 3D</button>
         </div>
@@ -1131,7 +1149,19 @@ export default function App() {
                       );
                     })()}
                     {selItem.type === 'landing' && <p className="muted small">On an upper floor it is a balcony or gallery at floor level, with a railing along every edge that is not against a wall, another balcony or the top of stairs. Put several side by side for a long gallery. On the ground floor it is a terrace.</p>}
-                    {selItem.type === 'path' ? (
+                    {selItem.type === 'note' ? (
+                      <>
+                        <label className="field"><span>Text</span>
+                          <input type="text" key={selItem.id} defaultValue={selItem.text || ''} autoFocus={selItem.text === 'Text'}
+                            onBlur={(e) => { const t = e.target.value.trim(); if (t && t !== selItem.text) updateItem((x) => ({ ...x, text: t, ...noteBox(t, x.size || NOTE_SIZE, ppm) })); }}
+                            onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); e.stopPropagation(); }} />
+                        </label>
+                        <NumField label="Text height (m)" value={selItem.size || NOTE_SIZE} step={0.05} min={0.05} onCommit={(m) => updateItem((x) => ({ ...x, size: m, ...noteBox(x.text, m, ppm) }))} />
+                        <p className="muted small">At 1:100 a 0.3 m high text prints 3 mm high.</p>
+                      </>
+                    ) : selItem.type === 'dim' ? (
+                      <p className="muted small">{(lineLength(selItem.pts || []) / ppm).toFixed(2)} m. To measure something else, delete it and draw a new one.</p>
+                    ) : selItem.type === 'path' ? (
                       <>
                         <div className="field"><span>Surface</span>
                           <div className="seg full">
@@ -1165,7 +1195,7 @@ export default function App() {
 
               {tool === 'furniture' && (
                 <Section title="Furniture">
-                  {[['Inside and structure', FURNITURE_TYPES.filter((t) => !FURNITURE[t].site)], ['Outside', FURNITURE_TYPES.filter((t) => FURNITURE[t].site)]].map(([title, types]) => (
+                  {[['Inside and structure', FURNITURE_TYPES.filter((t) => !FURNITURE[t].site && !FURNITURE[t].note)], ['Outside', FURNITURE_TYPES.filter((t) => FURNITURE[t].site)], ['Notes and dimensions', FURNITURE_TYPES.filter((t) => FURNITURE[t].note)]].map(([title, types]) => (
                     <div key={title}>
                       <div className="sub-title">{title}</div>
                       <div className="item-grid">
@@ -1200,7 +1230,9 @@ export default function App() {
                     <p className="muted small">Trees, cars, people or furniture as .glb files, for example from Blender, SketchUp, Sketchfab or Poly Haven. They are kept inside the project file.</p>
                   )}
                   {FURNITURE[itemType]?.site && <p className="muted small">Outside items go on the ground floor round the building. Each tree, car and person looks a little different. Set the size after placing: a tree's width is its crown.</p>}
-                  {itemType === 'path' ? (
+                  {itemType === 'dim' && <p className="muted small">Click the two ends. They catch the ends of walls, doors and windows, otherwise the grid (hold Shift for neither). Dimensions and notes show on the plan and the printed sheets, not in 3D.</p>}
+                  {itemType === 'note' && <p className="muted small">Click to place a note, then type its text on the left. Notes and dimensions show on the plan and the printed sheets, not in 3D.</p>}
+                  {itemType === 'dim' ? null : itemType === 'path' ? (
                     <>
                       <div className="field"><span>Surface</span>
                         <div className="seg full">
@@ -1449,6 +1481,11 @@ export default function App() {
           help="It will be listed under New, with all floors, furniture and room names. Templates are kept on this computer."
           onClose={() => setAskTemplateName(false)} onSave={(n) => { setAskTemplateName(false); saveAsTemplate(n); }} />
       )}
+      {schedule && (
+        <ScheduleModal schedule={schedule} onClose={() => setSchedule(null)}
+          onPdf={async () => { const p = await savePdf(schedule.html, `${baseName} - areas.pdf`, 'A4'); if (p) notify(isElectron ? 'Room schedule saved as PDF.' : 'Room schedule opened for printing.'); }}
+          onExcel={async () => { const p = await saveFile(`${baseName} - areas.xlsx`, [{ name: 'Excel workbook', extensions: ['xlsx'] }], scheduleXlsx(schedule.sc)); if (p) notify('Room schedule saved for Excel: four sheets (areas, rooms, doors and windows, walls).'); }} />
+      )}
       {askPrint && plan && (
         <PrintModal title={baseName} ppm={ppm} current={li}
           floors={levels.map((l, i) => ({ ...l, rooms: roomsAll[i]?.rooms || [], roomNames: roomNamesAll[i] || {}, below: levels[i - 1] || null, labels: roomsAll[i]?.labels || null, W: plan.width, H: plan.height }))}
@@ -1651,16 +1688,37 @@ function MeasureModal({ measure, ppm, onClose, onApply }) {
   );
 }
 
+function ScheduleModal({ schedule, onClose, onPdf, onExcel }) {
+  const t = schedule.sc.totals;
+  return (
+    <div className="modal-bg" onMouseDown={onClose}>
+      <div className="modal print-modal" onMouseDown={(e) => e.stopPropagation()}>
+        <h2>Room schedule and areas</h2>
+        <p className="muted small">{t.rooms} rooms · net floor area {t.net.toFixed(1)} m² · gross {t.gross.toFixed(1)} m² · {t.doors} doors · {t.windows} windows. Name the rooms and choose their finishes (double-click a room) to have them in the list.</p>
+        <div className="print-preview schedule-preview">
+          <iframe title="Room schedule" srcDoc={schedule.html} sandbox="" />
+        </div>
+        <div className="modal-actions">
+          <button onClick={onClose}>Close</button>
+          <button onClick={onExcel}>Save for Excel…</button>
+          <button className="primary" onClick={onPdf}>{isElectron ? 'Save PDF…' : 'Print…'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function PrintModal({ title, floors, ppm, current, onClose, onSave }) {
   const [which, setWhich] = useState(floors.length > 1 ? 'all' : 'this');
   const [paper, setPaper] = useState('auto');
   const [scale, setScale] = useState('auto');
   const [furniture, setFurniture] = useState(true);
   const [lengths, setLengths] = useState(true);
+  const [chains, setChains] = useState(true);
   const chosen = which === 'all' ? floors : [floors[current]];
-  const sheet = useMemo(() => buildSheets({ floors: chosen, ppm, title, paper, scale, furniture, lengths }),
+  const sheet = useMemo(() => buildSheets({ floors: chosen, ppm, title, paper, scale, furniture, lengths, chains }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [floors, which, current, ppm, title, paper, scale, furniture, lengths]);
+    [floors, which, current, ppm, title, paper, scale, furniture, lengths, chains]);
   const [pw, ph] = sheet ? PAPERS[sheet.paper] : [297, 210];
   const boxW = 560, zoom = boxW / (pw * 96 / 25.4);
   const name = `${title}${which === 'this' && floors.length > 1 ? ` - ${floors[current].name}` : ''}.pdf`;
@@ -1690,6 +1748,7 @@ function PrintModal({ title, floors, ppm, current, onClose, onSave }) {
             </select>
           </label>
           <label className="check"><input type="checkbox" checked={lengths} onChange={(e) => setLengths(e.target.checked)} /> Wall lengths</label>
+          <label className="check"><input type="checkbox" checked={chains} onChange={(e) => setChains(e.target.checked)} /> Dimension chains</label>
           <label className="check"><input type="checkbox" checked={furniture} onChange={(e) => setFurniture(e.target.checked)} /> Furniture</label>
         </div>
         {sheet ? (<>

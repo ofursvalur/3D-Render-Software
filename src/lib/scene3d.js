@@ -662,6 +662,7 @@ export class Viewer3D {
       itemGroup.name = 'Furniture';
       const topFloor = !!lv.top;
       for (const it of lv.items || []) {
+        if (FURNITURE[it.type]?.note) continue; // notes and dimensions are for plans only
         const finish = it.type === 'column' ? facadeMat(it.facade || 'boards-dark') : null;
         // Your own models; one that is missing from the project shows as a grey box.
         const own = it.type === 'model' ? placeModel(it.model, it.w * S, it.d * S)
