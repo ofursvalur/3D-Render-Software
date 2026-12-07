@@ -632,6 +632,27 @@ export default function App() {
     } finally { setBusy(''); }
   }, [plan, levels, roomsAll, roomInfoAll, settings, ppm, baseName, calibrated, notify]);
 
+  /** High-quality (path-traced) picture of the 3D view. It can be stopped early; it keeps what it has. */
+  const hqAbort = useRef(null);
+  const [hqProgress, setHqProgress] = useState(null); // { stage, done } while rendering
+  const exportHQ = useCallback(async () => {
+    if (!plan || !viewerRef.current || hqAbort.current) return;
+    const ac = new AbortController();
+    hqAbort.current = ac;
+    setHqProgress({ stage: 'starting', done: null });
+    window.plan3d?.setBackgroundThrottling?.(false);
+    let png;
+    try {
+      png = await viewerRef.current.renderImageHQ(1600, { samples: 128, signal: ac.signal, onProgress: (p) => setHqProgress(p) });
+    } catch (e) {
+      console.error(e);
+      notify(`The high-quality render did not work: ${e.message}. The normal 📷 render still works.`);
+    } finally { hqAbort.current = null; setHqProgress(null); window.plan3d?.setBackgroundThrottling?.(true); }
+    if (!png) return;
+    const p = await saveFile(`${baseName}-render.png`, [{ name: 'PNG image', extensions: ['png'] }], png);
+    if (p) notify('High-quality render saved (1600 px wide).');
+  }, [plan, baseName, notify]);
+
   const exportPNG = useCallback(async () => {
     if (!plan || !viewerRef.current) return;
     setBusy('Rendering image…');
@@ -879,6 +900,7 @@ export default function App() {
         <div className="group">
           <button onClick={() => setAskPrint(true)} disabled={!plan} title="Print the 2D plan to scale, or save it as PDF (Ctrl+Shift+P)" aria-label="Print plan or save as PDF">🖨</button>
           <button onClick={exportPNG} disabled={!plan} title="Render the 3D view as a large image (PNG, 2560 px)">📷</button>
+          <button onClick={exportHQ} disabled={!plan || !!hqProgress} title="High-quality render of the 3D view: real reflections, light bouncing between surfaces and daylight from the sky (path tracing). Takes one to a few minutes.">📷✨</button>
           <button onClick={exportIFC} disabled={!plan} title="Export a BIM model (IFC) with walls, doors, windows, rooms, floors and roof, for Revit, ArchiCAD, BricsCAD and IFC viewers (Ctrl+Shift+E)">⬇ IFC</button>
           <button className="primary" onClick={exportGLB} disabled={!plan} title="Export the 3D model as GLB, for Blender, SketchUp and others">⬇ Export 3D</button>
         </div>
@@ -1415,6 +1437,13 @@ export default function App() {
           }} />
       )}
       {busy && <div className="busy"><div className="spinner" />{busy}</div>}
+      {hqProgress && (
+        <div className="busy"><div className="spinner" />
+          {hqProgress.stage === 'rendering' && hqProgress.done != null ? `High-quality render: ${Math.round(hqProgress.done * 100)}%`
+            : hqProgress.stage === 'compiling' ? 'High-quality render: preparing the graphics card…' : 'High-quality render: preparing the scene…'}
+          <button onClick={() => hqAbort.current?.abort()} title="Stop now and keep the picture as far as it got">Stop and save</button>
+        </div>
+      )}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

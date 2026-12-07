@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('plan3d', {
   writeProject: (filePath, data) => ipcRenderer.invoke('write-project', { filePath, data }),
   setUnsaved: (v) => ipcRenderer.send('set-unsaved', !!v),
   closeNow: () => ipcRenderer.send('close-now'),
+  // Keep working at full speed while the window is behind others (long renders).
+  setBackgroundThrottling: (v) => ipcRenderer.send('set-throttling', !!v),
   savePdf: (html, defaultName, pageSize) => ipcRenderer.invoke('save-pdf', { html, defaultName, pageSize }),
   onMenu: (cb) => {
     const h = (_e, ch) => cb(ch);

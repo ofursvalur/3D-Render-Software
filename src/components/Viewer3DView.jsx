@@ -17,6 +17,7 @@ const Viewer3DView = forwardRef(function Viewer3DView({ model }, ref) {
     exportGLB: () => viewer.current.exportGLB(),
     screenshot: () => viewer.current.screenshot(),
     renderImage: (px) => viewer.current.renderImage(px),
+    renderImageHQ: (px, opts) => viewer.current.renderImageHQ(px, opts),
   }));
 
   return (

@@ -250,6 +250,87 @@ export class Viewer3D {
     return png;
   }
 
+  /**
+   * A path-traced picture of the current view (real reflections, light bouncing between surfaces,
+   * daylight from the sky), on the graphics card with WebGPU. Slow: samples per pixel decide the time.
+   * onProgress({ stage, done }) as it goes; signal (AbortSignal) stops it early with what it has.
+   * Returns the PNG (ArrayBuffer).
+   */
+  async renderImageHQ(longSide = 1600, { samples = 128, onProgress, signal, maxSeconds = 240 } = {}) {
+    if (!navigator.gpu) throw new Error('this computer’s graphics driver does not offer WebGPU, which the high-quality render needs');
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('no WebGPU graphics adapter was found');
+    // Loaded only when needed: the WebGPU renderer and the path tracer are large.
+    const [{ WebGPURenderer }, { WebGPUPathTracer }] = await Promise.all([import('three/webgpu'), import('three-gpu-pathtracer/webgpu')]);
+    const w = this.container.clientWidth || 1600, h = this.container.clientHeight || 900;
+    const k = longSide / Math.max(w, h);
+    const W = Math.round(w * k), H = Math.round(h * k);
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const renderer = new WebGPURenderer({ canvas, antialias: false, alpha: false, trackTimestamp: true });
+    renderer.setPixelRatio(1);
+    renderer.setSize(W, H, false);
+    await renderer.init();
+    renderer.toneMapping = this.renderer.toneMapping;
+    renderer.toneMappingExposure = this.renderer.toneMappingExposure;
+    const cam = this.camera.clone();
+    cam.aspect = W / H;
+    cam.updateProjectionMatrix();
+
+    // Light from the sky picture all round (the room-light environment and fog belong to the live view).
+    const { scene } = this;
+    const saved = { env: scene.environment, envI: scene.environmentIntensity, bg: scene.background, fog: scene.fog };
+    const sky = skyTexture();
+    sky.mapping = THREE.EquirectangularReflectionMapping;
+    scene.environment = sky;
+    scene.environmentIntensity = 0.9;
+    scene.background = sky;
+    scene.fog = null;
+    const hidden = [];
+    scene.traverse((o) => { if (o.isCSS2DObject && o.visible) { o.visible = false; hidden.push(o); } });
+    let pt = null;
+    try {
+      pt = new WebGPUPathTracer(renderer);
+      pt.maxSamples = samples;
+      pt.renderDelay = 0;
+      pt.fadeDuration = 0;
+      pt.dynamicLowRes = false;
+      // Not interactive: somewhat bigger batches of work per step, but short enough that Windows does not
+      // reset the graphics card (it does when one piece of work runs for about two seconds).
+      pt.targetFrameTime = 40;
+      pt.frameBudget = 500000;
+      pt.synchronizeRenderSize = false;
+      pt.setSize?.(W, H);
+      pt.addEventListener('progress', (e) => onProgress?.({ stage: e.stage, done: e.stage === 'rendering' && e.samples ? Math.min(1, (e.samples.avg || 0) / samples) : e.progress }));
+      onProgress?.({ stage: 'building', done: null });
+      await pt.setScene(scene, cam);
+      const t0 = performance.now();
+      await new Promise((resolve) => {
+        let finished = false;
+        pt.addEventListener('complete', () => { finished = true; });
+        // A timer, not requestAnimationFrame: that stops while the window is behind others.
+        const tick = async () => {
+          if (finished || signal?.aborted || performance.now() - t0 > maxSeconds * 1000) return resolve();
+          pt.renderSample();
+          await renderer.backend?.device?.queue?.onSubmittedWorkDone?.(); // one batch at a time
+          setTimeout(tick, 0);
+        };
+        tick();
+      });
+      pt.renderSample(); // draw the last state to the canvas before reading it
+      await renderer.backend?.device?.queue?.onSubmittedWorkDone?.();
+      return await new Promise((resolve, reject) => canvas.toBlob((b) => (b ? b.arrayBuffer().then(resolve, reject) : reject(new Error('could not read the picture'))), 'image/png'));
+    } finally {
+      scene.environment = saved.env;
+      scene.environmentIntensity = saved.envI;
+      scene.background = saved.bg;
+      scene.fog = saved.fog;
+      for (const o of hidden) o.visible = true;
+      pt?.dispose?.();
+      renderer.dispose();
+    }
+  }
+
   /** Distance at which a sphere of radius r fits the view in both directions. */
   _fitDistance(r) {
     const vfov = THREE.MathUtils.degToRad(this.camera.fov);
@@ -651,6 +732,7 @@ export class Viewer3D {
     // Roof over the top floor, when it is in view.
     if (m.roof && m.roof.kind !== 'none') {
       const lv = m.levels[m.levels.length - 1];
+      const H = lv.wallH > 0 ? lv.wallH : H0; // the top floor's own wall height
       // Balconies (galleries) and columns on the top floor are under the roof.
       const cover = (lv.items || []).filter((it) => it.type === 'landing' || it.type === 'column');
       const roof = this._buildRoof(roofPlan(lv.walls, lv.openings, ppm, { ...m.roof, cover }), outside, { color: m.roof.color, edge: m.roof.edge, H: (lv.elevation || 0) + H });

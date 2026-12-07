@@ -103,6 +103,7 @@ ipcMain.handle('open-project', async () => {
 });
 
 ipcMain.on('set-unsaved', (_e, v) => { unsaved = !!v; });
+ipcMain.on('set-throttling', (_e, v) => { if (win) win.webContents.setBackgroundThrottling(v); });
 ipcMain.on('close-now', () => { if (win) { closing = true; win.close(); } });
 
 // Projects the user picked in an Open or Save dialog: only these can be saved to again without asking.
