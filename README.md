@@ -29,8 +29,9 @@ Use `--mac` or `--linux` in the `dist` script to build for those platforms inste
 4. **Set the scale:** **Measure (M)**, drag along a dimension line (or a wall of known length), enter the real length in meters. Until you do this, sizes are a guess (it assumes the thickest walls are 0.3 m).
 5. **3D:** switch between 2D, 2D|3D and 3D. Use *Overview*, *Top*, and *Walk* (WASD + mouse, Shift to run, Esc to stop). Wall, door and window heights and the floor style are in the left panel. Lower the wall height for a dollhouse view. *Room labels in 3D* shows every room, only rooms you have named, or none. *Skip rooms smaller than* hides labels on small rooms such as closets.
 6. **Roof:** under *3D model*, choose *Flat*, *Gable* (two slopes) or *Hip* (four slopes), then set the pitch and the overhang. The roof goes on the top floor and shows when the top floor is in view. A flat roof follows the outline of the building, L-shapes included. A sloped roof spans the building's outer rectangle. Room labels are hidden under a roof. The roof is included in the GLB export.
-7. **Print / PDF:** the 🖨 button (Ctrl+Shift+P) prints the 2D plan to scale. Each floor gets its own landscape page. A page shows walls, doors with their swing, windows, furniture, the length of each wall, overall dimensions, room names and areas, a scale bar and a title block. Paper (A4, A3, A2) and scale (1:20 to 1:500) can be set, or left on *Automatic*, which picks the most detailed scale that fits on A4 or A3. Print at 100% (actual size) to keep the scale. The desktop app saves a PDF. The web version opens the browser's print dialog.
-8. **Export:** **⬇ IFC** (Ctrl+Shift+E, File › Export BIM model) saves a BIM model; see *BIM export (IFC)* below. *Export 3D (GLB)* opens in Blender, SketchUp, Windows 3D Viewer, Unity, Unreal and web viewers. **📷** renders the 3D view as a 2560 px PNG. **Save** (Ctrl+S) writes a `.plan3d` project with the plan, your edits, scale, room names and finishes. The first save asks where to put it; after that Ctrl+S saves straight to the same file, and so does Ctrl+S on a project you opened. **Save project as…** (Ctrl+Shift+S, File menu) saves a copy somewhere else, and Ctrl+S then saves to the copy. The window title shows the file name, with • while there are unsaved changes. Closing the window (or File › Quit) with unsaved changes asks whether to save them first: *Save* saves (to the same file, or asks where for a new project) and then closes, *Don’t save* closes, *Cancel* keeps the app open. If you cancel the save dialog, the app stays open. (In the web version every save is a download.) Projects store the building in metres, so they do not depend on the size of the plan image; projects saved by earlier versions (in plan pixels) still open.
+7. **Print / PDF:** the 🖨 button (Ctrl+Shift+P) prints the 2D plan to scale. Each floor gets its own landscape page. A page shows walls, doors with their swing, windows, furniture, the length of each wall, overall dimensions, *dimension chains* (along each side, the outer corners and the edges of every door and window in the outside walls), your notes and dimension lines, room names and areas, a scale bar and a title block. Paper (A4, A3, A2) and scale (1:20 to 1:500) can be set, or left on *Automatic*, which picks the most detailed scale that fits on A4 or A3. Print at 100% (actual size) to keep the scale. The desktop app saves a PDF. The web version opens the browser's print dialog.
+8. **Room schedule and areas:** **📋 Areas** shows a report of the whole building: net floor area (the rooms) and gross floor area (to the outside of the outside walls) per floor; every room with its number, name, area, perimeter, height, volume and finishes; a door and window schedule (D1, W1… grouped by size, with how many on each floor); and outside and inside wall lengths and facade areas. *Save PDF…* prints it on A4; *Save for Excel…* saves an `.xlsx` workbook with one sheet each for areas, rooms, doors and windows, and walls. Name the rooms first to have their names in it.
+9. **Export:** **⬇ IFC** (Ctrl+Shift+E, File › Export BIM model) saves a BIM model; see *BIM export (IFC)* below. *Export 3D (GLB)* opens in Blender, SketchUp, Windows 3D Viewer, Unity, Unreal and web viewers. **📷** renders the 3D view as a 2560 px PNG. **Save** (Ctrl+S) writes a `.plan3d` project with the plan, your edits, scale, room names and finishes. The first save asks where to put it; after that Ctrl+S saves straight to the same file, and so does Ctrl+S on a project you opened. **Save project as…** (Ctrl+Shift+S, File menu) saves a copy somewhere else, and Ctrl+S then saves to the copy. The window title shows the file name, with • while there are unsaved changes. Closing the window (or File › Quit) with unsaved changes asks whether to save them first: *Save* saves (to the same file, or asks where for a new project) and then closes, *Don’t save* closes, *Cancel* keeps the app open. If you cancel the save dialog, the app stays open. (In the web version every save is a download.) Projects store the building in metres, so they do not depend on the size of the plan image; projects saved by earlier versions (in plan pixels) still open.
 
 **Gaps in walls.** A wall that stops just short of another wall leaves its room open, so the room gets no floor colour or area. These spots get a red ring in 2D, and the *Gaps in walls* panel counts them. **Close all gaps** extends the walls until they meet, or bridges the gap with a short wall when extending would not reach. Ctrl+Z undoes it. By default it looks for gaps up to 0.3 m; change *Largest gap to look for* to widen or narrow the search. Doorways are not counted as gaps, because doors and windows close their gap.
 
@@ -100,6 +101,32 @@ These work on scans too.
 - **Wall length.** Select a wall and type its length in the side panel. Choose which end moves. Walls joined at that end come along, so a rectangle stays a rectangle and the walls beyond it are shortened or lengthened to match. Doors and windows in walls that move go with them.
 - **Doors and windows.** Select one to set its width (it stays centred) and its distance from either end of the wall it sits in.
 
+### Stairs
+
+Select a *Stairs* item to set:
+
+- **Shape:** *Straight*, *L* (a quarter turn on a landing in the back corner) or *U* (a half turn on a landing across the back; the second flight comes back towards the front).
+- **Turns:** left or right (L and U).
+- **Style:** *Closed (solid)*, with a sloping underside, or *Open treads*: stringers and treads only, landings on posts.
+- **Flight width** (L and U): the width of each flight; the rest of the footprint is the landing or the well between the flights.
+
+The number of steps follows from the storey height (no step over 18 cm). Plan, print and 3D draw the flights, the treads, the landings and the walking line with its arrow. The railing round the opening on the floor above leaves out the edge where you arrive, wherever the stairs end. In IFC the stairs are a straight, quarter-turn or half-turn stair made of their flights and landing.
+
+### Doors and windows
+
+Select a door or window to choose its kind:
+
+- **Doors:** *Single* (hinged, choose the hinge side and which way it swings), *Double* (two leaves), *Sliding* (two glazed panels) or *No door* (a doorway).
+- **Windows:** *Window* (an ordinary casement: frame and mullions), *Fixed* (one pane) or *To the floor* (a French window: no sill, glass to the floor).
+- **Heights:** each door can have its own height, and each window its own sill and top; *Use the building's door height* (or *window heights*) goes back to the heights in the *3D model* panel.
+
+The plan and printed plan draw sliding doors as two offset panels, double doors with two swings, and an opening without a leaf. IFC gets the right operation type (single swing, double swing, sliding).
+
+### Wall heights per floor and curved walls
+
+- **Wall height per floor:** in the *Floors* panel, *Wall height of this floor* gives that floor its own height (a tall ground floor, a low attic floor). The floors above move up with it, stairs rise to the next floor, and IFC storeys get the right elevations. *Use the building's wall height* goes back to the height for the whole building.
+- **Curved walls:** select a straight wall and, under *Curve it*, enter how far its middle should bulge out (in metres) and click *One side* or *Other side*; *Curve it* is under *Selection*. It becomes a run of short straight pieces along an arc, so rooms, floors, roofs, IFC and print all follow it. Doors and windows go in like on any wall.
+
 ### Balconies, galleries and columns
 
 - **Balcony / gallery** (Furniture): a 3 × 1.5 m floor slab outside the building. On an upper floor it sits level with the floor, with a 1 m railing on every open side: not along a wall, not where two balconies meet (place several side by side for a long access gallery), and not where outside stairs from the floor below arrive. On the ground floor it is a low terrace without a railing. On the top floor the roof reaches out over it.
@@ -111,6 +138,19 @@ These work on scans too.
 Under *Furniture › Outside* (F) are things to put round the building on the ground floor: **tree**, **conifer**, **shrub**, **hedge**, **paving** (40 cm slabs), **car**, **person**, **bench** and **street lamp**. They are placed and moved like furniture but do not snap to walls. The models are generated in the app (no model files to download): trees grow a trunk and limbs and carry hundreds of see-through leaf clusters that cast dappled shadows; conifers have whorls of drooping branches; hedges and shrubs are leafy all over; cars are shaped from a side profile with wheel arches, glass, lights and spoked wheels (saloons and hatchbacks); people have jointed arms and legs, some walking, in trousers or a skirt. Each tree, car and person gets its own colour, shape, height and pose from its id, so a row of them does not look copied, and looks the same every time the project opens. A tree's width and depth set its crown; it is about 1.4 times as tall as it is wide (a conifer about 2.5 times).
 
 They show in 2D (crowns, car outlines), on the printed plan and in 3D, and are what makes a **📷 render** look like a site rather than a model on a lawn. In the IFC file, trees, shrubs and hedges become geographic elements, paving a slab, benches furniture and lamps light fixtures, all on the site rather than on a floor of the building. Cars and people are only for pictures and are left out of the IFC file. The 3D camera frames the building, not the car park.
+
+### Paths and driveways
+
+Under *Furniture › Outside*, pick **Path** and choose its surface (*Paving*, *Gravel* or *Asphalt*) and width. Click point by point along the path; double-click or press Enter to finish. Backspace takes back the last point and Esc cancels. Points snap to the grid; hold Shift to place them freely. Corners are mitred. A wide asphalt path makes a driveway. Select a path to change its surface or width, move it or rotate it. Paths show in 2D, on the printed plan, in 3D (with their own texture) and in IFC (as a slab on the site, with the surface as its material).
+
+### Notes and dimensions
+
+Under *Furniture › Notes and dimensions*:
+
+- **Text:** click to place a note, then type its text in the *Selection* panel. *Text height* is in metres on the plan (0.3 m prints 3 mm high at 1:100). Rotate it like furniture; it never reads upside down.
+- **Dimension:** click its two ends. They catch the ends of walls, doors and windows, otherwise the grid (hold Shift for neither). It shows its length in metres.
+
+Both show on the plan and on the printed sheets (also when furniture is left out), not in 3D or IFC.
 
 ### Your own 3D models (GLB)
 
@@ -133,12 +173,17 @@ The *3D model* panel sets how the outside looks:
 - **Window frames:** anthracite, white or wood. Windows get a frame, mullions when wide, a transom when tall, and a sill outside. Doors in exterior walls show closed.
 - **Roof:** flat, gable, hip or **mono-pitch** (one slope). *Roof edge*: plain, a fascia board, or (flat roofs) a parapet. The roof has its own colour.
 - **🧍 Street** (3D view) stands at eye level in front of the building; click again for the next corner. **📷 Render image** saves the current 3D view as a 2560 px PNG.
+- **Sun:** tick *Sun at a date and time (shadow study)* to light the model as at a real place and time: latitude (Reykjavík, 64.1° N, to start with), month and day, time of day (solar time) and which way north is on the plan (degrees clockwise from the top). The panel says where the sun is (for example "35° up, from the south-west"); shadows follow it, long in the evening and in winter. Saved with the project.
+
+### High-quality render (📷✨)
+
+**📷✨** renders the current 3D view by *path tracing*: light bounces between surfaces, glass and floors reflect, and daylight comes from the whole sky, so it looks like a photograph rather than a game. It takes one to a few minutes (it stops after 128 passes or 4 minutes, whichever comes first); a progress bar shows how far it has got, and *Stop and save* keeps what it has. It saves a 1600 px PNG. It needs a graphics card with WebGPU (any recent one on Windows); without it the button says so. A slight grain can remain in dark corners; letting it run longer reduces it.
 
 ### BIM export (IFC)
 
 **⬇ IFC** saves the project as an IFC4 file. IFC is the open BIM format that Revit, ArchiCAD, BricsCAD, Vectorworks, Solibri, BIMcollab and free viewers (such as BIMvision or the online IFC viewers) open. The file contains:
 
-- **Floors** as building storeys, each 2.85 m above the last (wall height plus a 0.25 m floor slab).
+- **Floors** as building storeys, each its wall height plus a 0.25 m floor slab above the last.
 - **Walls** with their thickness and height, marked exterior or interior (`IsExternal`). Wall pieces either side of a door or window become one wall with an opening cut in it, as in BIM software, even where a scan left the pieces slightly out of line.
 - **Doors and windows** filling those openings, with width, height, sill and hinge side.
 - **Rooms** as spaces with their name, number (`0.01`, `1.02`…), exact outline and floor area, and their floor and wall finish (`Pset_SpaceCoveringRequirements`).
@@ -149,6 +194,18 @@ The *3D model* panel sets how the outside looks:
 - **Your own 3D models** as furniture: their outline from above, as tall as the model.
 
 Every element keeps the same id each time you export the same project, so BIM software can tell what changed. Sizes are only as right as the scale: set it with **Measure** before exporting a scanned plan.
+
+### Opening an IFC model
+
+**Open an IFC model…** (welcome screen, File menu, or drop an `.ifc` file on the window) turns a BIM model from Revit, ArchiCAD, BricsCAD, Vectorworks or Plan3D into a new drawing:
+
+- each **storey** becomes a floor, with its wall height;
+- **walls** come in as straight pieces along the middle of their footprint, with their thickness, marked outside or inside (from `IsExternal`, or from which side the outside is on), and joined up at corners;
+- **doors and windows** are cut into the walls they sit in, with their width, height and sill (French windows when they reach the floor; double and sliding doors when the file says so);
+- **rooms** (spaces) give their names to the rooms Plan3D finds;
+- **stairs** and **columns** come in as items.
+
+Floor slabs and roofs are left out (Plan3D makes them from the walls), and so are furniture and walls that do not start at a floor, such as gables and parapets. Curved walls come in straight. Files in millimetres, centimetres, feet or inches are scaled to metres. The message afterwards says how much it read. Save it as a project to keep it.
 
 ### Exact room areas
 
@@ -177,7 +234,10 @@ src/detection/   detection engine (pure JS) + worker
 src/lib/         3D scene, geometry helpers, furniture catalog, templates, file loading/saving,
                  room outlines (outline.js), building model in metres (bim.js), IFC writer (ifc.js),
                  roof shapes (roof.js), facade textures (textures.js), trees, cars and people in 3D (site3d.js),
-                 your own GLB models (usermodels.js, usermodels3d.js)
+                 your own GLB models (usermodels.js, usermodels3d.js), stairs layout (stairs.js),
+                 door and window kinds (openings.js), sun position (sun.js), paths (paths.js),
+                 notes and dimension lines (notes.js), dimension chains (dimchain.js),
+                 room schedule and area report (schedule.js), Excel writer (xlsx.js), IFC reader (ifcimport.js)
 src/components/  2D plan editor, 3D viewer
 src/App.jsx      app state, panels, undo/redo
 samples/         sample plans (clean and scanned)
