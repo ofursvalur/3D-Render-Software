@@ -4,6 +4,7 @@ import { hitTest, snapPoint, snapDraw, snapToGrid, axisLock, cutOpening, roomWal
 import { userModel, modelName } from '../lib/usermodels.js';
 import { itemStairs, treadLines, flightCorners } from '../lib/stairs.js';
 import { openingStyle } from '../lib/openings.js';
+import { makePath, pathPoints, bandOutline, pathSurface } from '../lib/paths.js';
 import { FURNITURE, newItem, hitItem, snapItem, snapToWalls, stairRails, balconyRails, arrivesInside, isSite } from '../lib/furniture.js';
 import { doorSwing } from '../lib/geometry.js';
 import { selSet, selKey, boxSelect, moveParts } from '../lib/selection.js';
@@ -16,7 +17,7 @@ import { selSet, selKey, boxSelect, moveParts } from '../lib/selection.js';
 export default function PlanEditor({
   plan, walls, openings, rooms, labels, ppm, tool, selection = [], onSelect, onCommit, onMeasure, onMove, onRoomPick, cursorRef,
   roomNames, planOpacity, showRooms, wallThicknessPx, doorWidthM, windowWidthM, fitKey,
-  gridPx = 0, snapPx = 0, showLengths = false, items = [], wallKind, itemType = 'bed', itemModel = null, itemRot = 0, below = null, gaps = [], underlay = null,
+  gridPx = 0, snapPx = 0, showLengths = false, items = [], wallKind, itemType = 'bed', itemModel = null, itemRot = 0, below = null, gaps = [], underlay = null, pathOpts = null,
 }) {
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
@@ -25,8 +26,10 @@ export default function PlanEditor({
   const hover = useRef(null);
   const roomLayer = useRef(null);
   const ghost = useRef(null); // cursor position for the furniture preview
+  const pathDraft = useRef(null); // points of a path being drawn
+  useEffect(() => { pathDraft.current = null; }, [tool, itemType]);
   const props = useRef({});
-  props.current = { walls, openings, rooms, labels, ppm, tool, selection, roomNames, planOpacity, showRooms, wallThicknessPx, doorWidthM, windowWidthM, plan, gridPx, snapPx, showLengths, items, wallKind, itemType, itemModel, itemRot, below, gaps, underlay };
+  props.current = { walls, openings, rooms, labels, ppm, tool, selection, roomNames, planOpacity, showRooms, wallThicknessPx, doorWidthM, windowWidthM, plan, gridPx, snapPx, showLengths, items, wallKind, itemType, itemModel, itemRot, below, gaps, underlay, pathOpts };
 
   /** Where an item ends up when dropped at (x, y): on the grid, then flat against a nearby wall. Shift places it freely. */
   const placeItem = (it, x, y, free) => {
@@ -142,7 +145,21 @@ export default function PlanEditor({
       for (const b of balconies) for (const e of balconyRails(b, p.walls, balconies, stairsBelow, p.ppm)) { ctx.beginPath(); ctx.moveTo(e.x1, e.y1); ctx.lineTo(e.x2, e.y2); ctx.stroke(); }
       ctx.restore();
     }
-    if (p.tool === 'furniture' && ghost.current && !drag.current && FURNITURE[p.itemType] && (p.itemType !== 'model' || p.itemModel)) {
+    if (p.tool === 'furniture' && p.itemType === 'path') {
+      // The path being drawn, with the next stretch to the cursor.
+      const pts = [...(pathDraft.current || []), ...(ghost.current ? [pathPoint(ghost.current)] : [])];
+      const pw = pathOpts0(p).pw;
+      if (pts.length >= 2) {
+        const o = bandOutline(pts, pw);
+        ctx.globalAlpha = 0.6; ctx.fillStyle = pathSurface(pathOpts0(p).surface).color;
+        ctx.beginPath(); o.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.strokeStyle = '#c2410c'; ctx.lineWidth = 1.5 * px; ctx.setLineDash([4 * px, 3 * px]);
+      ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = '#c2410c';
+      for (const [x, y] of pathDraft.current || []) { ctx.beginPath(); ctx.arc(x, y, 3 * px, 0, Math.PI * 2); ctx.fill(); }
+    } else if (p.tool === 'furniture' && ghost.current && !drag.current && FURNITURE[p.itemType] && (p.itemType !== 'model' || p.itemModel)) {
       const g = newItem(p.itemType, 0, 0, p.ppm, p.itemRot, p.itemModel);
       [g.x, g.y] = placeItem(g, ghost.current[0], ghost.current[1], ghost.current.free);
       ctx.globalAlpha = 0.6; drawItem(ctx, g, px, false, true, p.ppm); ctx.globalAlpha = 1;
@@ -313,6 +330,16 @@ export default function PlanEditor({
   // Typing a size while dragging a wall or room: digits, decimal point, "x" between width and depth.
   useEffect(() => {
     const onKey = (e) => {
+      if (pathDraft.current) {
+        if (e.key === 'Enter') finishPath();
+        else if (e.key === 'Escape') pathDraft.current = null;
+        else if (e.key === 'Backspace') { pathDraft.current.pop(); if (!pathDraft.current.length) pathDraft.current = null; }
+        else return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        draw();
+        return;
+      }
       const d = drag.current;
       if (!d || (d.mode !== 'draw' && d.mode !== 'room')) return;
       if (/^[0-9.,]$/.test(e.key) || (d.mode === 'room' && /^[x*× ]$/i.test(e.key))) d.typed += e.key;
@@ -452,6 +479,15 @@ export default function PlanEditor({
       }
       return;
     }
+    if (p.tool === 'furniture' && p.itemType === 'path') {
+      const q = pathPoint(e.shiftKey ? Object.assign(pt, { free: true }) : pt);
+      const d0 = pathDraft.current;
+      const last = d0?.[d0.length - 1];
+      if (last && Math.hypot(q[0] - last[0], q[1] - last[1]) < 2 / view.current.scale) return; // the second click of a double-click
+      pathDraft.current = [...(d0 || []), q];
+      draw();
+      return;
+    }
     if (p.tool === 'furniture') {
       if (!FURNITURE[p.itemType] || (p.itemType === 'model' && !p.itemModel)) return;
       const it = newItem(p.itemType, 0, 0, p.ppm, p.itemRot, p.itemModel);
@@ -464,6 +500,24 @@ export default function PlanEditor({
     if (p.tool === 'measure') {
       drag.current = { mode: 'measure', start: pt, cur: pt };
     }
+  };
+
+  /** A point of a path being drawn: on the grid unless Shift is held. */
+  const pathPoint = (pt) => {
+    const p = props.current;
+    return pt.free || !p.snapPx ? [r1(pt[0]), r1(pt[1])] : snapToGrid(pt[0], pt[1], p.snapPx);
+  };
+
+  /** Turn the drawn points into a path item. */
+  const finishPath = () => {
+    const p = props.current;
+    const pts = pathDraft.current;
+    pathDraft.current = null;
+    if (!pts || pts.length < 2) { draw(); return; }
+    const o = pathOpts0(p);
+    const it = makePath(newId('f'), pts, o.pw, o.surface);
+    onCommit(p.walls, p.openings, [...p.items, it]);
+    onSelect({ kind: 'item', id: it.id });
   };
 
   /** What is under the cursor: openings first, then furniture, then walls. */
@@ -590,6 +644,7 @@ export default function PlanEditor({
   // Double-click inside a room: select the room with its walls, doors, windows and furniture.
   const onDoubleClick = (e) => {
     const p = props.current;
+    if (p.tool === 'furniture' && p.itemType === 'path') { finishPath(); return; }
     if (p.tool !== 'select' || !labels || !plan || !onRoomPick) return;
     const pt = toPlan(e);
     if (pick(pt, 6 / view.current.scale)) return;
@@ -643,9 +698,24 @@ function typedEnd(d, ppm) {
   return [d.start[0] + (dx < 0 ? -w : w), d.start[1] + (dy < 0 ? -h : h)];
 }
 
+const pathOpts0 = (p) => ({ pw: p.pathOpts?.pw || 1.2 * p.ppm, surface: p.pathOpts?.surface || 'paving' });
+
+/** A drawn path: the band along its points in its surface colour. */
+function drawPathItem(ctx, it, px, selected, hovered) {
+  const o = bandOutline(pathPoints(it), it.pw);
+  if (!o.length) return;
+  ctx.save();
+  ctx.beginPath(); o.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath();
+  ctx.fillStyle = pathSurface(it.surface).color; ctx.globalAlpha = hovered || selected ? 0.85 : 0.65; ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = (selected ? 2.5 : 1) * px; ctx.strokeStyle = selected ? '#e0a800' : '#5b6170'; ctx.stroke();
+  ctx.restore();
+}
+
 /** A piece of furniture seen from above: footprint, a few details, and its name when it fits. */
 function drawItem(ctx, it, px, selected, hovered, ppm = 50) {
   const f = FURNITURE[it.type] || { name: it.type };
+  if (it.type === 'path') return drawPathItem(ctx, it, px, selected, hovered);
   if (f.site) return drawSiteItem(ctx, it, px, selected, hovered, ppm);
   if (it.type === 'model') return drawModelItem(ctx, it, px, selected, hovered);
   const w = it.w, d = it.d, x0 = -w / 2, y0 = -d / 2;

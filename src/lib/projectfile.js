@@ -5,7 +5,9 @@ const M = (v) => Math.round(v * 1e5) / 1e5; // 0.01 mm
 const PX = (v) => Math.round(v * 1e4) / 1e4;
 
 const seg = (f, r) => (s) => ({ ...s, x1: r(s.x1 * f), y1: r(s.y1 * f), x2: r(s.x2 * f), y2: r(s.y2 * f), thickness: r(s.thickness * f) });
-const item = (f, r) => (it) => ({ ...it, x: r(it.x * f), y: r(it.y * f), w: r(it.w * f), d: r(it.d * f) });
+const item = (f, r) => (it) => ({ ...it, x: r(it.x * f), y: r(it.y * f), w: r(it.w * f), d: r(it.d * f),
+  // Drawn paths: their points and width.
+  ...(it.pts ? { pts: it.pts.map(([x, y]) => [r(x * f), r(y * f)]) } : {}), ...(it.pw ? { pw: r(it.pw * f) } : {}) });
 
 function convert(levels, f, r, toM) {
   return levels.map((l) => {

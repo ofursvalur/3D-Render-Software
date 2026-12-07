@@ -31,6 +31,7 @@ export const FURNITURE = {
   car:      { name: 'Car',             icon: '🚗', w: 1.85, d: 4.5, h: 1.5, color: '#8a9099', site: true },
   person:   { name: 'Person',          icon: '🧍', w: 0.5, d: 0.35, h: 1.75, color: '#5a6b80', site: true },
   bench:    { name: 'Bench',           icon: '🪑', w: 1.8, d: 0.6,  h: 0.8, color: '#8c6a4f', site: true },
+  path:     { name: 'Path',            icon: '〰', w: 1.2, d: 1.2,  h: 0.05, color: '#b9b5ad', site: true, drawn: true },
   lamp:     { name: 'Street lamp',     icon: '💡', w: 0.3, d: 0.3,  h: 4.0, color: '#3b3d42', site: true },
   // One of your own GLB models (item.model is its id in the project; see usermodels.js). Not in the list itself.
   model:    { name: '3D model',        icon: '📦', w: 1.0, d: 1.0,  h: 1.0, color: '#9aa0a8', user: true },
@@ -73,10 +74,22 @@ export function toLocal(it, px, py) {
 }
 
 /** Topmost item containing the point, or null. */
+/** Is (x, y) within r of the line through pts? */
+function nearLine(x, y, pts, r) {
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L2));
+    if (Math.hypot(x - ax - t * dx, y - ay - t * dy) <= r) return true;
+  }
+  return false;
+}
+
 export function hitItem(px, py, items, tol = 0) {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
     const [lx, ly] = toLocal(it, px, py);
+    if (it.type === 'path') { if (nearLine(lx, ly, it.pts || [], (it.pw || 0) / 2 + tol)) return it; continue; }
     if (Math.abs(lx) <= it.w / 2 + tol && Math.abs(ly) <= it.d / 2 + tol) return it;
   }
   return null;

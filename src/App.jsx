@@ -18,6 +18,7 @@ import { levelsToMetres, levelsFromMetres, roomsToMetres, roomsFromMetres } from
 import { FLOOR_FINISHES, WALL_PAINTS, DEFAULT_WALL, floorFinish, FACADES, DEFAULT_FACADE, facadeFinish, FRAME_COLORS, ROOF_COLORS } from './lib/finishes.js';
 import { drawFinish } from './lib/textures.js';
 import { STAIR_SHAPES, STAIR_STYLES, stairOptions } from './lib/stairs.js';
+import { PATH_SURFACES, setPathWidth, lineLength } from './lib/paths.js';
 import { sunDirection, describeSun } from './lib/sun.js';
 import { DOOR_STYLES, WINDOW_STYLES, openingStyle, openingHeights } from './lib/openings.js';
 import { setUserModels, toBase64, fromBase64, modelHeight } from './lib/usermodels.js';
@@ -90,6 +91,7 @@ export default function App() {
   const wallThicknessM = thickM[wallKind];
   const [itemType, setItemType] = useState('bed');
   const [itemRot, setItemRot] = useState(0);
+  const [pathOpts, setPathOpts] = useState({ surface: 'paving', w: 1.2 }); // new paths: surface and width in m
   // Your own 3D models (GLB), kept in the project; itemModelId is the one being placed.
   const [userModels, setUserModelsList] = useState([]);
   const [itemModelId, setItemModelId] = useState(null);
@@ -1129,7 +1131,17 @@ export default function App() {
                       );
                     })()}
                     {selItem.type === 'landing' && <p className="muted small">On an upper floor it is a balcony or gallery at floor level, with a railing along every edge that is not against a wall, another balcony or the top of stairs. Put several side by side for a long gallery. On the ground floor it is a terrace.</p>}
-                    {selItem.type === 'model' ? (
+                    {selItem.type === 'path' ? (
+                      <>
+                        <div className="field"><span>Surface</span>
+                          <div className="seg full">
+                            {PATH_SURFACES.map((f) => <button key={f.id} className={(selItem.surface || 'paving') === f.id ? 'active' : ''} onClick={() => updateItem((x) => ({ ...x, surface: f.id }))}>{f.name}</button>)}
+                          </div>
+                        </div>
+                        <NumField label="Width (m)" value={+((selItem.pw || 0) / ppm).toFixed(3)} step={0.1} min={0.3} onCommit={(m) => updateItem((x) => setPathWidth(x, m * ppm))} />
+                        <p className="muted small">{(lineLength(selItem.pts || []) / ppm).toFixed(1)} m long. To change its line, delete it and draw it again.</p>
+                      </>
+                    ) : selItem.type === 'model' ? (
                       <>
                         {/* Your own model keeps its proportions: any one size sets the others. */}
                         <NumField label="Width (m)" value={+(selItem.w / ppm).toFixed(3)} step={0.05} min={0.05} onCommit={(m) => updateItem((x) => scaleItem(x, (m * ppm) / x.w))} />
@@ -1188,7 +1200,17 @@ export default function App() {
                     <p className="muted small">Trees, cars, people or furniture as .glb files, for example from Blender, SketchUp, Sketchfab or Poly Haven. They are kept inside the project file.</p>
                   )}
                   {FURNITURE[itemType]?.site && <p className="muted small">Outside items go on the ground floor round the building. Each tree, car and person looks a little different. Set the size after placing: a tree's width is its crown.</p>}
-                  <button className="wide" onClick={() => setItemRot((r) => (r + 90) % 360)}>⟳ Rotate before placing ({itemRot}°)</button>
+                  {itemType === 'path' ? (
+                    <>
+                      <div className="field"><span>Surface</span>
+                        <div className="seg full">
+                          {PATH_SURFACES.map((f) => <button key={f.id} className={pathOpts.surface === f.id ? 'active' : ''} onClick={() => setPathOpts((o) => ({ ...o, surface: f.id }))}>{f.name}</button>)}
+                        </div>
+                      </div>
+                      <NumField label="Width (m)" value={pathOpts.w} step={0.1} min={0.3} onCommit={(m) => setPathOpts((o) => ({ ...o, w: m }))} />
+                      <p className="muted small">Click point by point along the path; double-click or press Enter to finish. Backspace takes back the last point, Esc cancels. Points snap to the grid; hold Shift to place them freely. A wide asphalt path makes a driveway.</p>
+                    </>
+                  ) : <button className="wide" onClick={() => setItemRot((r) => (r + 90) % 360)}>⟳ Rotate before placing ({itemRot}°)</button>}
                 </Section>
               )}
 
@@ -1322,7 +1344,7 @@ export default function App() {
               roomNames={roomNames} planOpacity={planOpacity} showRooms={showRooms} underlay={underlay}
               wallThicknessPx={Math.max(1, wallThicknessM * ppm)} doorWidthM={doorWidthM} windowWidthM={windowWidthM} fitKey={fitKey + view}
               gridPx={drawing && showGrid ? ppm : 0} snapPx={drawing ? snapM * ppm : 0} showLengths={showLengths}
-              items={doc.items} wallKind={wallKind} itemType={itemType} itemModel={itemType === 'model' ? userModels.find((m) => m.id === itemModelId) || null : null} itemRot={itemRot} below={li > 0 ? levels[li - 1] : null} gaps={gaps}
+              items={doc.items} wallKind={wallKind} itemType={itemType} itemModel={itemType === 'model' ? userModels.find((m) => m.id === itemModelId) || null : null} itemRot={itemRot} pathOpts={{ surface: pathOpts.surface, pw: pathOpts.w * ppm }} below={li > 0 ? levels[li - 1] : null} gaps={gaps}
             />
             {plan && <div className="hint">{(drawing && toolInfo?.drawHint) || toolInfo?.hint}</div>}
             {plan && (

@@ -4,6 +4,7 @@
 // Coordinates: x east, y north, z up, in metres. Plan pixels map as x = (px − ox) / ppm, y = (oy − py) / ppm,
 // with (ox, oy) the plan's lower-left corner of everything drawn, so the model sits near the origin.
 
+import { bandOutline, pathSurface } from './paths.js';
 import { doorSwing } from './geometry.js';
 import { SLAB, levelWallHeight, levelElevations } from './levels.js';
 import { userModel, modelName, modelHeight } from './usermodels.js';
@@ -37,6 +38,7 @@ export const ITEM_CLASS = {
   shrub:    { ifc: 'IfcGeographicElement', type: 'USERDEFINED', h: 0.9 },
   hedge:    { ifc: 'IfcGeographicElement', type: 'USERDEFINED', h: 1.3 },
   paving:   { ifc: 'IfcSlab', type: 'USERDEFINED', h: 0.03 },
+  path:     { ifc: 'IfcSlab', type: 'USERDEFINED', h: 0.05 },
   bench:    { ifc: 'IfcFurniture', type: 'USERDEFINED', h: 0.8 },
   lamp:     { ifc: 'IfcLightFixture', type: 'POINTSOURCE', h: 4.0 },
   car:      null,
@@ -160,9 +162,16 @@ export function buildModel(project) {
         const m = userModel(it.model);
         if (m?.hull?.length >= 3) outline = m.hull.map(([u, v]) => [u * it.w * S, -v * it.d * S]);
       }
+      if (it.type === 'path') {
+        // The band along its points, in the item's IFC frame (y turned over).
+        const sf = pathSurface(it.surface);
+        name = `${sf.name} path`;
+        outline = bandOutline((it.pts || []).map(([u, v]) => [u * S, -v * S]), (it.pw || 0) * S);
+        if (outline.length < 3) outline = null;
+      }
       if (it.type === 'landing') { if (k > 0) { h = SLAB; z0 = -SLAB; name = 'Balcony'; } else { h = 0.15; name = 'Terrace'; } }
       return {
-        id: it.id, kind: it.type, name, ifc: c.ifc, predefined, site: !!FURNITURE[it.type]?.site && k === 0,
+        id: it.id, kind: it.type, name, surface: it.surface, ifc: c.ifc, predefined, site: !!FURNITURE[it.type]?.site && k === 0,
         x, y, w: it.w * S, d: it.d * S, h, z0,
         dir: [Math.cos(a), -Math.sin(a)], // the item's width axis; its back is 90° anticlockwise from it
         ...(it.type === 'column' ? { finish: facadeFinish(it.facade || 'boards-dark').name } : {}),

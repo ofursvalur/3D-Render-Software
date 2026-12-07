@@ -4,6 +4,7 @@ import { doorSwing } from './geometry.js';
 import { userModel, modelName } from './usermodels.js';
 import { itemStairs, treadLines, flightCorners } from './stairs.js';
 import { openingStyle } from './openings.js';
+import { bandOutline, pathSurface } from './paths.js';
 import { FURNITURE, itemHalf, stairRails, balconyRails, arrivesInside, fromLocal } from './furniture.js';
 
 export const PAPERS = { A4: [297, 210], A3: [420, 297], A2: [594, 420] }; // landscape, mm
@@ -88,6 +89,12 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
     // Furniture (under the walls).
     if (furniture) {
       for (const it of lv.items || []) {
+        if (it.type === 'path') {
+          // Rotated with the item already: drawn in plan coordinates.
+          const o = bandOutline(it.pts || [], it.pw || 0);
+          if (o.length) out.push(`<g transform="translate(${X(it.x)} ${Y(it.y)}) rotate(${it.rot || 0})" class="furn"><polygon class="path" style="fill:${pathSurface(it.surface).color}" points="${o.map(([x, y]) => `${n(x * k)},${n(y * k)}`).join(' ')}"/></g>`);
+          continue;
+        }
         const own = it.type === 'model' ? userModel(it.model) : null;
         const def = it.type === 'model' ? { name: modelName(it) } : FURNITURE[it.type] || {};
         const w = it.w * k, d = it.d * k;
@@ -246,6 +253,7 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
     .furn rect, .furn line { fill: none; stroke: #8a8f98; stroke-width: 0.15; }
     .furn rect.solid, .furn circle.solid, .furn ellipse.solid { fill: #3b3d42; stroke: #2b2f36; }
     .furn ellipse, .furn polygon { fill: none; stroke: #8a8f98; stroke-width: 0.15; }
+    .furn .path { fill-opacity: 0.35; stroke: #8a8f98; stroke-width: 0.15; }
     .furn .plant { fill: rgba(90, 150, 60, 0.18); stroke: #5f8a4a; }
     .void { fill: none; stroke: #8a8f98; stroke-width: 0.2; stroke-dasharray: 1 0.7; }
     .rail { stroke: #2b2f36; stroke-width: 0.45; stroke-linecap: square; }

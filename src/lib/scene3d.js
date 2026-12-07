@@ -15,7 +15,7 @@ import { wallPaint, outsideSide } from './roomtools.js';
 import { floorFinish, facadeFinish, DEFAULT_FACADE, FRAME_COLORS } from './finishes.js';
 import { SLAB } from './levels.js';
 import { stairRails, balconyRails, arrivesInside, FURNITURE, itemSeed } from './furniture.js';
-import { buildSiteItem } from './site3d.js';
+import { buildSiteItem, buildPath } from './site3d.js';
 import { placeModel } from './usermodels3d.js';
 import { stairLayout, stairOptions } from './stairs.js';
 import { openingStyle, openingHeights } from './openings.js';
@@ -664,7 +664,8 @@ export class Viewer3D {
       for (const it of lv.items || []) {
         const finish = it.type === 'column' ? facadeMat(it.facade || 'boards-dark') : null;
         // Your own models; one that is missing from the project shows as a grey box.
-        const own = it.type === 'model' ? placeModel(it.model, it.w * S, it.d * S) : null;
+        const own = it.type === 'model' ? placeModel(it.model, it.w * S, it.d * S)
+          : it.type === 'path' ? buildPath((it.pts || []).map(([x, y]) => [x * S, y * S]), (it.pw || 0) * S, it.surface) : null;
         const g = own
           || (FURNITURE[it.type]?.site
             ? buildSiteItem(it.type, it.w * S, it.d * S, mat, itemSeed(it.id))

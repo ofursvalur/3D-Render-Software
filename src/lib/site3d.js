@@ -5,6 +5,7 @@
 // all identical, and the same every time. Local −z is the item's back (the rear of a car), +z its front.
 import * as THREE from 'three';
 import { finishTexture } from './textures.js';
+import { bandOutline } from './paths.js';
 
 function rng(seed) {
   let s = Math.floor(seed * 4294967296) >>> 0 || 1;
@@ -34,6 +35,8 @@ function sharedMats() {
     leaf: card(leafTex), leafDepth: depth(leafTex),
     needle: card(needleTex), needleDepth: depth(needleTex),
     paving: new THREE.MeshStandardMaterial({ map: finishTexture({ id: 'pavers', color: '#b9b5ad', pattern: 'pavers', size: 0.4, tile: 2 }), roughness: 0.9 }),
+    gravel: new THREE.MeshStandardMaterial({ map: canvasTexture(drawGravel(256)), roughness: 1 }),
+    asphalt: new THREE.MeshStandardMaterial({ color: '#4d5054', roughness: 0.95 }),
   };
   return shared;
 }
@@ -145,6 +148,49 @@ function sphereDir(r) {
 /**
  * The 3D model of an outside item, W × D metres on the ground. mat(color, opts) gives shared materials.
  */
+/**
+ * A drawn path: a flat band of width pw (metres) along points [[x, z], ...] (metres, round the item's
+ * centre), a little above the grass, in paving, gravel or asphalt.
+ */
+export function buildPath(pts, pw, surface) {
+  const S = sharedMats();
+  const g = new THREE.Group();
+  g.name = 'Path';
+  const outline = bandOutline(pts, pw);
+  if (outline.length < 3) return g;
+  // Drawn in x and −z so that, laid flat (turned −90° about x), it lands on x and z.
+  const shape = new THREE.Shape(outline.map(([x, z]) => new THREE.Vector2(x, -z)));
+  const geo = new THREE.ShapeGeometry(shape);
+  const uv = geo.attributes.uv; // shape coordinates, in metres; the textures repeat every 2 m
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 2, uv.getY(i) / 2);
+  const o = new THREE.Mesh(geo, S[surface] || S.paving);
+  o.rotation.x = -Math.PI / 2;
+  o.position.y = 0.02;
+  o.receiveShadow = true;
+  g.add(o);
+  g.traverse((q) => { q.userData.site = true; }); // not part of the building when framing the camera
+  return g;
+}
+
+/** Gravel: small light and dark stones. */
+function drawGravel(n) {
+  const c = document.createElement('canvas');
+  c.width = c.height = n;
+  const x = c.getContext('2d');
+  x.fillStyle = '#c4b8a0';
+  x.fillRect(0, 0, n, n);
+  let s = 7;
+  const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < n * 9; i++) {
+    const v = 150 + Math.floor(rnd() * 90);
+    x.fillStyle = `rgb(${v},${v - 8},${v - 24})`;
+    x.beginPath();
+    x.arc(rnd() * n, rnd() * n, 0.8 + rnd() * 1.6, 0, Math.PI * 2);
+    x.fill();
+  }
+  return c;
+}
+
 export function buildSiteItem(type, W, D, mat, seed = 0.5) {
   const g = new THREE.Group();
   const r = rng(seed);
