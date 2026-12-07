@@ -1,0 +1,242 @@
+// Printable plan sheets: one page per floor, drawn to an exact scale in millimetres (SVG),
+// with wall lengths, overall dimensions, room names and areas, a scale bar and a title block.
+import { doorSwing } from './geometry.js';
+import { userModel, modelName } from './usermodels.js';
+import { FURNITURE, itemHalf, stairRails, balconyRails, arrivesInside, fromLocal } from './furniture.js';
+
+export const PAPERS = { A4: [297, 210], A3: [420, 297], A2: [594, 420] }; // landscape, mm
+export const SCALES = [20, 50, 100, 200, 500];
+
+const MARGIN = 10;      // mm around the sheet
+const TITLE_H = 30;     // mm, title strip at the bottom
+const DIM_SPACE = 16;   // mm kept free around the drawing for dimension lines
+
+/** Extent of a floor in plan pixels: walls, openings and furniture. */
+export function levelExtent(lv, withItems = true) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const add = (x, y, px = 0, py = px) => { x0 = Math.min(x0, x - px); y0 = Math.min(y0, y - py); x1 = Math.max(x1, x + px); y1 = Math.max(y1, y + py); };
+  for (const s of [...lv.walls, ...lv.openings]) { add(s.x1, s.y1, s.thickness / 2); add(s.x2, s.y2, s.thickness / 2); }
+  if (withItems) for (const it of lv.items || []) { const [hx, hy] = itemHalf(it); add(it.x, it.y, hx, hy); }
+  return x1 < x0 ? null : [x0, y0, x1, y1];
+}
+
+/** Drawing area on a sheet (mm). */
+const drawArea = (paper) => {
+  const [W, H] = PAPERS[paper];
+  return [W - 2 * MARGIN - 2 * DIM_SPACE, H - 2 * MARGIN - TITLE_H - 2 * DIM_SPACE];
+};
+
+/** Does a size in metres fit on the paper at 1:scale? */
+export const fits = (sizeM, paper, scale) => {
+  const [aw, ah] = drawArea(paper);
+  return (sizeM[0] * 1000) / scale <= aw && (sizeM[1] * 1000) / scale <= ah;
+};
+
+/**
+ * Choose paper and scale. Either may be 'auto'. Picks the most detailed standard scale that fits on A4 or A3
+ * (the smaller paper when both take it), and only goes to A2 when neither does.
+ * Returns { paper, scale, fit }.
+ */
+export function chooseLayout(sizeM, paper = 'auto', scale = 'auto') {
+  const tries = paper === 'auto' ? [['A4', 'A3'], ['A2']] : [[paper]];
+  const scales = scale === 'auto' ? SCALES : [scale];
+  for (const papers of tries) {
+    for (const s of scales) for (const p of papers) if (fits(sizeM, p, s)) return { paper: p, scale: s, fit: true };
+  }
+  const last = tries[tries.length - 1];
+  return { paper: last[last.length - 1], scale: scales[scales.length - 1], fit: false };
+}
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const f2 = (v) => (Math.round(v * 100) / 100).toFixed(2);
+const n = (v) => Math.round(v * 100) / 100;
+
+/**
+ * Build the printable document.
+ * floors: [{ name, walls, openings, items, rooms: [{id, areaPx, label}], roomNames: {id: name} }]
+ * Returns { html, paper, scale, fit, pages }.
+ */
+export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto', furniture = true, lengths = true, date = new Date() }) {
+  const ext = floors.map(levelExtent);
+  const all = ext.filter(Boolean);
+  if (!all.length) return null;
+  // Same scale on every page; size from the largest floor.
+  const sizeM = [Math.max(...all.map((e) => e[2] - e[0])) / ppm, Math.max(...all.map((e) => e[3] - e[1])) / ppm];
+  const lay = chooseLayout(sizeM, paper, scale);
+  const [W, H] = PAPERS[lay.paper];
+  const k = 1000 / (lay.scale * ppm); // mm per plan pixel
+  const dateStr = date.toISOString().slice(0, 10);
+
+  const pages = floors.map((lv, i) => {
+    const e = ext[i];
+    if (!e) return null;
+    const [aw, ah] = [W - 2 * MARGIN, H - 2 * MARGIN - TITLE_H];
+    const cx = MARGIN + aw / 2, cy = MARGIN + ah / 2;
+    const ox = cx - ((e[0] + e[2]) / 2) * k, oy = cy - ((e[1] + e[3]) / 2) * k;
+    const X = (px) => n(ox + px * k), Y = (py) => n(oy + py * k);
+    const out = [];
+    const quad = (s, extendEnds) => {
+      const dx = s.x2 - s.x1, dy = s.y2 - s.y1, L = Math.hypot(dx, dy) || 1;
+      const nx = (-dy / L) * s.thickness / 2, ny = (dx / L) * s.thickness / 2;
+      const ex = extendEnds ? (dx / L) * s.thickness / 2 : 0, ey = extendEnds ? (dy / L) * s.thickness / 2 : 0;
+      return [[s.x1 - ex + nx, s.y1 - ey + ny], [s.x2 + ex + nx, s.y2 + ey + ny], [s.x2 + ex - nx, s.y2 + ey - ny], [s.x1 - ex - nx, s.y1 - ey - ny]]
+        .map(([x, y]) => `${X(x)},${Y(y)}`).join(' ');
+    };
+
+    // Furniture (under the walls).
+    if (furniture) {
+      for (const it of lv.items || []) {
+        const own = it.type === 'model' ? userModel(it.model) : null;
+        const def = it.type === 'model' ? { name: modelName(it) } : FURNITURE[it.type] || {};
+        const w = it.w * k, d = it.d * k;
+        const g = [`<g transform="translate(${X(it.x)} ${Y(it.y)}) rotate(${it.rot || 0})" class="furn">`];
+        const round = it.type === 'tree' || it.type === 'conifer' || it.type === 'shrub' || it.type === 'person' || it.type === 'lamp';
+        if (own?.hull?.length >= 3) g.push(`<polygon points="${own.hull.map(([x, y]) => `${n(x * w)},${n(y * d)}`).join(' ')}"/>`);
+        else if (round) g.push(`<ellipse cx="0" cy="0" rx="${n(w / 2)}" ry="${n(d / 2)}"${it.type === 'tree' || it.type === 'conifer' || it.type === 'shrub' ? ' class="plant"' : it.type === 'lamp' ? ' class="solid"' : ''}/>`);
+        else g.push(`<rect x="${n(-w / 2)}" y="${n(-d / 2)}" width="${n(w)}" height="${n(d)}"${it.type === 'column' ? ' class="solid"' : it.type === 'hedge' ? ` class="plant" rx="${n(Math.min(w, d) / 2)}"` : it.type === 'car' ? ` rx="${n(Math.min(w, d) * 0.22)}"` : ''}/>`);
+        if (it.type === 'tree' || it.type === 'conifer') g.push(`<circle cx="0" cy="0" r="${n(Math.max(0.4, Math.min(w, d) * 0.04))}" class="solid"/>`);
+        if (it.type === 'car') g.push(`<rect x="${n(-w * 0.38)}" y="${n(-d * 0.22)}" width="${n(w * 0.76)}" height="${n(d * 0.42)}"/>`);
+        if (def.site) { /* no name on outside items */ } else if (it.type === 'stairs') {
+          const steps = Math.max(3, Math.round(it.d / ppm / 0.25));
+          for (let s = 1; s < steps; s++) { const yy = n(-d / 2 + (d * s) / steps); g.push(`<line x1="${n(-w / 2)}" y1="${yy}" x2="${n(w / 2)}" y2="${yy}"/>`); }
+          g.push(`<path class="arrow" d="M0 ${n(d / 2 - 1)} L0 ${n(-d / 2 + 1.5)} M${n(-Math.min(1.2, w / 4))} ${n(-d / 2 + 2.6)} L0 ${n(-d / 2 + 1.2)} L${n(Math.min(1.2, w / 4))} ${n(-d / 2 + 2.6)}"/>`);
+        } else if (Math.min(w, d) > 6 && def.name) {
+          const fs = Math.min(1.8, w / Math.max(4, def.name.length) * 1.6);
+          const flip = ((it.rot || 0) % 360 + 360) % 360 > 90 && ((it.rot || 0) % 360 + 360) % 360 <= 270; // keep names readable
+          g.push(`<text class="fname"${flip ? ' transform="rotate(180)"' : ''} y="${n(fs / 3)}" font-size="${n(fs)}">${esc(def.name)}</text>`);
+        }
+        g.push('</g>');
+        out.push(g.join(''));
+      }
+    }
+
+    // Where stairs come up from the floor below: the opening (dashed) and the railing round it.
+    const stairsBelow = (lv.below?.items || []).filter((x) => x.type === 'stairs');
+    for (const st of stairsBelow) {
+      if (!arrivesInside(st, lv.labels, lv.W, lv.H)) continue; // outside stairs: nothing to cut on this floor
+      const c = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => fromLocal(st, (a * st.w) / 2, (b * st.d) / 2));
+      out.push(`<polygon class="void" points="${c.map(([x, y]) => `${X(x)},${Y(y)}`).join(' ')}"/>`);
+      for (const e of stairRails(st, lv.walls, ppm)) out.push(`<line class="rail" x1="${X(e.x1)}" y1="${Y(e.y1)}" x2="${X(e.x2)}" y2="${Y(e.y2)}"/>`);
+    }
+    // Balcony and gallery railings on upper floors.
+    if (lv.below) {
+      const balconies = (lv.items || []).filter((x) => x.type === 'landing');
+      for (const b of balconies) for (const e of balconyRails(b, lv.walls, balconies, stairsBelow, ppm)) out.push(`<line class="rail" x1="${X(e.x1)}" y1="${Y(e.y1)}" x2="${X(e.x2)}" y2="${Y(e.y2)}"/>`);
+    }
+
+    // Walls.
+    for (const s of lv.walls) out.push(`<polygon class="wall ${s.kind || ''}" points="${quad(s, s.extendEnds)}"/>`);
+    // Openings: windows as a frame with the glass line, doors as leaf and swing arc.
+    for (const o of lv.openings) {
+      if (o.type === 'window') {
+        out.push(`<polygon class="window" points="${quad(o)}"/>`);
+        out.push(`<line class="glass" x1="${X(o.x1)}" y1="${Y(o.y1)}" x2="${X(o.x2)}" y2="${Y(o.y2)}"/>`);
+      } else {
+        const sw = doorSwing(o);
+        const [hx, hy] = sw.hinge, [tx, ty] = sw.other;
+        const lx = hx + sw.nx * sw.W, ly = hy + sw.ny * sw.W;
+        const sweep = sw.ux * sw.ny - sw.uy * sw.nx > 0 ? 1 : 0;
+        out.push(`<line class="leaf" x1="${X(hx)}" y1="${Y(hy)}" x2="${X(lx)}" y2="${Y(ly)}"/>`);
+        out.push(`<path class="swing" d="M${X(tx)} ${Y(ty)} A${n(sw.W * k)} ${n(sw.W * k)} 0 0 ${sweep} ${X(lx)} ${Y(ly)}"/>`);
+      }
+    }
+
+    // Wall lengths, along each wall on its outer (or first) side.
+    if (lengths) {
+      for (const s of lv.walls) {
+        const L = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+        const txt = `${f2(L / ppm)}`;
+        if (L * k < txt.length * 1.3 + 2) continue;
+        let ang = (Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180) / Math.PI;
+        if (ang > 90) ang -= 180; else if (ang <= -90) ang += 180;
+        const ux = (s.x2 - s.x1) / L, uy = (s.y2 - s.y1) / L;
+        // Text sits on the side away from the centre of the floor (outside for exterior walls).
+        const mx = (s.x1 + s.x2) / 2, my = (s.y1 + s.y2) / 2;
+        let nx = -uy, ny = ux;
+        if ((mx - (e[0] + e[2]) / 2) * nx + (my - (e[1] + e[3]) / 2) * ny < 0) { nx = -nx; ny = -ny; }
+        const off = (s.thickness / 2) * k + 1.6;
+        const tx = X(mx) + nx * off, ty = Y(my) + ny * off;
+        out.push(`<text class="len" transform="translate(${n(tx)} ${n(ty)}) rotate(${n(ang)})" y="0.7">${txt}</text>`);
+      }
+    }
+
+    // Overall dimensions of the walls (outer faces): width above, depth on the left.
+    const wb = levelExtent(lv, false) || e;
+    const [ex0, ey0, ex1, ey1] = [X(wb[0]), Y(wb[1]), X(wb[2]), Y(wb[3])];
+    const dimH = (x0, x1, y, label) => `<g class="dim"><line x1="${x0}" y1="${y}" x2="${x1}" y2="${y}"/><line x1="${x0}" y1="${n(y - 1.5)}" x2="${x0}" y2="${n(y + 1.5)}"/><line x1="${x1}" y1="${n(y - 1.5)}" x2="${x1}" y2="${n(y + 1.5)}"/>`
+      + `<line class="ext" x1="${x0}" y1="${n(y + 1.5)}" x2="${x0}" y2="${n(ey0 - 1)}"/><line class="ext" x1="${x1}" y1="${n(y + 1.5)}" x2="${x1}" y2="${n(ey0 - 1)}"/>`
+      + `<text x="${n((x0 + x1) / 2)}" y="${n(y - 1.2)}">${label}</text></g>`;
+    const dimV = (y0, y1, x, label) => `<g class="dim"><line x1="${x}" y1="${y0}" x2="${x}" y2="${y1}"/><line x1="${n(x - 1.5)}" y1="${y0}" x2="${n(x + 1.5)}" y2="${y0}"/><line x1="${n(x - 1.5)}" y1="${y1}" x2="${n(x + 1.5)}" y2="${y1}"/>`
+      + `<line class="ext" x1="${n(x + 1.5)}" y1="${y0}" x2="${n(ex0 - 1)}" y2="${y0}"/><line class="ext" x1="${n(x + 1.5)}" y1="${y1}" x2="${n(ex0 - 1)}" y2="${y1}"/>`
+      + `<text transform="translate(${n(x - 1.2)} ${n((y0 + y1) / 2)}) rotate(-90)">${label}</text></g>`;
+    out.push(dimH(ex0, ex1, n(Math.min(ey0, Y(e[1])) - 9), `${f2((wb[2] - wb[0]) / ppm)} m`));
+    out.push(dimV(ey0, ey1, n(Math.min(ex0, X(e[0])) - 9), `${f2((wb[3] - wb[1]) / ppm)} m`));
+
+    // Rooms: name and area.
+    let total = 0;
+    for (const r of lv.rooms || []) {
+      const a = r.areaPx / (ppm * ppm);
+      total += a;
+      const name = lv.roomNames?.[r.id];
+      const x = X(r.label[0]), y = Y(r.label[1]);
+      if (name) out.push(`<text class="rname" x="${x}" y="${n(y - 0.6)}">${esc(name)}</text><text class="rarea" x="${x}" y="${n(y + 3.2)}">${a.toFixed(1)} m²</text>`);
+      else out.push(`<text class="rarea" x="${x}" y="${n(y + 1)}">${a.toFixed(1)} m²</text>`);
+    }
+
+    // Title block and scale bar.
+    const tbY = H - MARGIN - TITLE_H + 4, tbH = TITLE_H - 4;
+    const barM = [1, 2, 5, 10, 20, 50].find((m) => (m * 1000) / lay.scale >= 40) || 50;
+    const barMM = (barM * 1000) / lay.scale;
+    const seg = barM <= 2 ? barM * 2 : 5;
+    const bx = MARGIN + 4, by = tbY + tbH - 7;
+    const bar = [];
+    for (let s = 0; s < seg; s++) bar.push(`<rect x="${n(bx + (barMM * s) / seg)}" y="${by}" width="${n(barMM / seg)}" height="1.6" class="${s % 2 ? 'b0' : 'b1'}"/>`);
+    bar.push(`<text class="small" x="${bx}" y="${n(by - 1.2)}">0</text><text class="small" x="${n(bx + barMM)}" y="${n(by - 1.2)}">${barM} m</text>`);
+    const tb = `<g class="tb">
+      <rect class="frame" x="${MARGIN}" y="${tbY}" width="${W - 2 * MARGIN}" height="${tbH}"/>
+      <line class="frame" x1="${W - MARGIN - 120}" y1="${tbY}" x2="${W - MARGIN - 120}" y2="${tbY + tbH}"/>
+      ${bar.join('')}
+      <text class="small" x="${bx}" y="${tbY + 6}">Scale bar</text>
+      <text class="ttl" x="${W - MARGIN - 116}" y="${tbY + 8}">${esc(title)}</text>
+      <text class="sub" x="${W - MARGIN - 116}" y="${tbY + 14}">${esc(lv.name || 'Floor plan')}${total ? ` · ${total.toFixed(1)} m² floor area` : ''}</text>
+      <text class="sub" x="${W - MARGIN - 116}" y="${tbY + 20}">Scale 1:${lay.scale} on ${lay.paper} · ${dateStr}${floors.length > 1 ? ` · sheet ${i + 1} of ${floors.length}` : ''}</text>
+      <text class="small" x="${W - MARGIN - 4}" y="${tbY + tbH - 2}" text-anchor="end">Measurements in metres · Plan3D</text>
+    </g>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}mm" height="${H}mm" viewBox="0 0 ${W} ${H}">${out.join('')}${tb}</svg>`;
+  }).filter(Boolean);
+
+  const css = `
+    @page { size: ${lay.paper} landscape; margin: 0; }
+    html, body { margin: 0; padding: 0; background: #fff; }
+    .page { width: ${W}mm; height: ${H}mm; overflow: hidden; page-break-after: always; break-after: page; }
+    .page:last-child { page-break-after: auto; break-after: auto; }
+    svg { display: block; font-family: "Segoe UI", system-ui, sans-serif; }
+    .wall { fill: #444; stroke: #222; stroke-width: 0.12; }
+    .wall.exterior { fill: #222; }
+    .window { fill: #fff; stroke: #222; stroke-width: 0.18; }
+    .glass { stroke: #222; stroke-width: 0.18; }
+    .leaf { stroke: #222; stroke-width: 0.3; }
+    .swing { fill: none; stroke: #555; stroke-width: 0.15; stroke-dasharray: 0.8 0.6; }
+    .furn rect, .furn line { fill: none; stroke: #8a8f98; stroke-width: 0.15; }
+    .furn rect.solid, .furn circle.solid, .furn ellipse.solid { fill: #3b3d42; stroke: #2b2f36; }
+    .furn ellipse, .furn polygon { fill: none; stroke: #8a8f98; stroke-width: 0.15; }
+    .furn .plant { fill: rgba(90, 150, 60, 0.18); stroke: #5f8a4a; }
+    .void { fill: none; stroke: #8a8f98; stroke-width: 0.2; stroke-dasharray: 1 0.7; }
+    .rail { stroke: #2b2f36; stroke-width: 0.45; stroke-linecap: square; }
+    .furn .arrow { fill: none; stroke: #6b7079; stroke-width: 0.2; }
+    .fname { fill: #8a8f98; text-anchor: middle; }
+    .len { font-size: 2.2px; fill: #333; text-anchor: middle; }
+    .dim line { stroke: #333; stroke-width: 0.15; }
+    .dim line.ext { stroke: #888; stroke-width: 0.1; }
+    .dim text { font-size: 2.8px; fill: #111; text-anchor: middle; font-weight: 600; }
+    .rname { font-size: 3.2px; font-weight: 700; fill: #111; text-anchor: middle; }
+    .rarea { font-size: 2.6px; fill: #333; text-anchor: middle; }
+    .tb .frame { fill: none; stroke: #222; stroke-width: 0.3; }
+    .tb .ttl { font-size: 5px; font-weight: 700; fill: #111; }
+    .tb .sub { font-size: 3.2px; fill: #222; }
+    .tb .small { font-size: 2.4px; fill: #444; }
+    .tb .b1 { fill: #222; } .tb .b0 { fill: #fff; stroke: #222; stroke-width: 0.15; }
+  `;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${css}</style></head><body>${pages.map((p) => `<div class="page">${p}</div>`).join('')}</body></html>`;
+  return { html, pages: pages.length, ...lay };
+}

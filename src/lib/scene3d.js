@@ -1,0 +1,949 @@
+// Three.js scene: builds walls, openings and floors from the 2D model, and handles
+// orbit / top / walk-through cameras plus GLB and PNG export.
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { roomColor, doorSwing } from './geometry.js';
+import { wallPaint, outsideSide } from './roomtools.js';
+import { floorFinish, facadeFinish, DEFAULT_FACADE, FRAME_COLORS } from './finishes.js';
+import { SLAB } from './levels.js';
+import { stairRails, balconyRails, arrivesInside, FURNITURE, itemSeed } from './furniture.js';
+import { buildSiteItem } from './site3d.js';
+import { placeModel } from './usermodels3d.js';
+import { modelName } from './usermodels.js';
+import { roofPlan, roofFaces, roofTrim } from './roof.js';
+import { finishTexture, skyTexture } from './textures.js';
+
+/**
+ * Texture coordinates in metres on a box (L along x, h tall, T deep), so repeating textures keep their real size.
+ * y0: height of the bottom of the box, so boards line up from one box to the next.
+ */
+function worldUV(geo, L, h, T, y0 = 0) {
+  const uv = geo.attributes.uv;
+  // BoxGeometry faces, 4 vertices each: +x, −x (ends), +y, −y (top, bottom), +z, −z (the long faces).
+  const dims = [[T, h], [T, h], [L, T], [L, T], [L, h], [L, h]];
+  for (let f = 0; f < 6; f++) {
+    const [du, dv] = dims[f];
+    for (let i = f * 4; i < f * 4 + 4; i++) uv.setXY(i, uv.getX(i) * du, uv.getY(i) * dv + (f === 2 || f === 3 ? 0 : y0));
+  }
+  uv.needsUpdate = true;
+}
+
+/** A box between two 3D points (a long edge), h high and t thick: hanging down from the edge (down = true) or standing on it, set in towards n. */
+function edgeBox(a, b, h, t, n, down, material) {
+  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b);
+  const L = A.distanceTo(B);
+  if (L < 1e-4) return null;
+  const x = B.clone().sub(A).normalize();
+  const up = new THREE.Vector3(0, 1, 0);
+  const y = up.clone().sub(x.clone().multiplyScalar(up.dot(x))).normalize();
+  const z = new THREE.Vector3().crossVectors(x, y);
+  const geo = new THREE.BoxGeometry(L, h, t);
+  worldUV(geo, L, h, t);
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+  const inward = new THREE.Vector3(n[0], 0, n[1]);
+  mesh.position.copy(A).add(B).multiplyScalar(0.5).addScaledVector(y, down ? -h / 2 : h / 2).addScaledVector(inward, t / 2);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+export class Viewer3D {
+  constructor(container, { onWalkChange } = {}) {
+    this.container = container;
+    this.onWalkChange = onWalkChange;
+    const w = container.clientWidth || 800, h = container.clientHeight || 600;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(w, h);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    container.appendChild(renderer.domElement);
+    this.renderer = renderer;
+
+    const labels = new CSS2DRenderer();
+    labels.setSize(w, h);
+    labels.domElement.className = 'labels3d';
+    container.appendChild(labels.domElement);
+    this.labelRenderer = labels;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#dfe6ee');
+    scene.fog = new THREE.Fog('#dfe6ee', 60, 160);
+    this.scene = scene;
+
+    const camera = new THREE.PerspectiveCamera(45, w / h, 0.05, 500);
+    camera.position.set(12, 14, 16);
+    this.camera = camera;
+
+    this.hemi = new THREE.HemisphereLight('#ffffff', '#b7a98f', 1.6);
+    scene.add(this.hemi);
+    const sun = new THREE.DirectionalLight('#fff4e0', 2.2);
+    sun.position.set(10, 20, 8);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.bias = -0.0005;
+    sun.shadow.normalBias = 0.02;
+    scene.add(sun, sun.target);
+    this.sun = sun;
+
+    const ground = new THREE.Mesh(
+      new THREE.CircleGeometry(150, 64),
+      new THREE.MeshStandardMaterial({ color: '#cfd6cc', roughness: 1 }),
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -0.02;
+    ground.receiveShadow = true;
+    scene.add(ground);
+    this.ground = ground;
+    this.look = 'simple';
+
+    this.model = new THREE.Group();
+    this.model.name = 'FloorPlan';
+    scene.add(this.model);
+
+    const orbit = new OrbitControls(camera, renderer.domElement);
+    orbit.enableDamping = true;
+    orbit.maxPolarAngle = Math.PI / 2 - 0.02;
+    orbit.screenSpacePanning = false;
+    this.orbit = orbit;
+
+    // Walk-through mode.
+    this.walk = new PointerLockControls(camera, renderer.domElement);
+    this.keys = {};
+    this.walk.addEventListener('unlock', () => this.setWalk(false));
+    this._onKey = (e) => { this.keys[e.code] = e.type === 'keydown'; };
+    window.addEventListener('keydown', this._onKey);
+    window.addEventListener('keyup', this._onKey);
+
+    this.last = performance.now();
+    orbit.addEventListener('start', () => { this.autoFit = null; });
+    const loop = () => {
+      this.raf = requestAnimationFrame(loop);
+      const now = performance.now();
+      const dt = Math.min(0.05, (now - this.last) / 1000);
+      this.last = now;
+      if (this.walking) this._stepWalk(dt); else orbit.update();
+      if (this.composer) this.composer.render(); else renderer.render(scene, camera);
+      labels.render(scene, camera);
+    };
+    loop();
+
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(container);
+  }
+
+  resize() {
+    const w = this.container.clientWidth, h = this.container.clientHeight;
+    if (!w || !h) return;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+    this.composer?.setSize(w, h);
+    this.labelRenderer.setSize(w, h);
+    // Until the user moves the camera, keep the model framed when the pane resizes.
+    if (this.autoFit === 'overview') this.resetView();
+    else if (this.autoFit === 'top') this.topView();
+  }
+
+  /**
+   * 'simple': flat light background, plain ground. 'realistic': sky, sun with soft shadows, light from the
+   * surroundings, ambient occlusion (soft shading where surfaces meet) and grass.
+   */
+  setLook(look) {
+    if (look === this.look) return;
+    this.look = look;
+    const real = look === 'realistic';
+    const { scene, renderer } = this;
+    if (real) {
+      if (!this.envMap) {
+        const pm = new THREE.PMREMGenerator(renderer);
+        this.envMap = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+        pm.dispose();
+      }
+      scene.background = skyTexture();
+      scene.environment = this.envMap;
+      scene.environmentIntensity = 0.35;
+      scene.fog = new THREE.Fog('#dfe9f3', 90, 320);
+      this.hemi.intensity = 0.9;
+      this.sun.intensity = 2.8;
+      this.sun.shadow.mapSize.set(4096, 4096);
+      this.sun.shadow.radius = 3;
+      if (this.sun.shadow.map) { this.sun.shadow.map.dispose(); this.sun.shadow.map = null; }
+      const grass = finishTexture({ pattern: 'grass', color: '#6f9a4a', tile: 3 });
+      grass.repeat.set(100, 100);
+      this.ground.material.map = grass;
+      this.ground.material.color.set('#ffffff');
+      this.ground.material.needsUpdate = true;
+      const w = this.container.clientWidth || 800, h = this.container.clientHeight || 600;
+      const composer = new EffectComposer(renderer);
+      composer.addPass(new RenderPass(scene, this.camera));
+      const ao = new GTAOPass(scene, this.camera, w, h);
+      ao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.5, thickness: 1.5, scale: 1.2, samples: 16 });
+      ao.blendIntensity = 0.9;
+      composer.addPass(ao);
+      composer.addPass(new OutputPass());
+      composer.setPixelRatio(renderer.getPixelRatio());
+      composer.setSize(w, h);
+      this.composer = composer;
+    } else {
+      scene.background = new THREE.Color('#dfe6ee');
+      scene.environment = null;
+      scene.fog = new THREE.Fog('#dfe6ee', 60, 160);
+      this.hemi.intensity = 1.6;
+      this.sun.intensity = 2.2;
+      this.sun.shadow.mapSize.set(2048, 2048);
+      if (this.sun.shadow.map) { this.sun.shadow.map.dispose(); this.sun.shadow.map = null; }
+      this.ground.material.map = null;
+      this.ground.material.color.set('#cfd6cc');
+      this.ground.material.needsUpdate = true;
+      this.composer?.dispose();
+      this.composer = null;
+    }
+  }
+
+  /** Stand on the ground at a corner of the building, as a person would see it (each call: the next corner). */
+  streetView() {
+    if (!this.bounds) return;
+    this.setWalk(false);
+    this.autoFit = null;
+    const { center, size } = this.bounds;
+    const i = (this._corner = ((this._corner ?? -1) + 1) % 4);
+    const dir = new THREE.Vector3([1, -1, -1, 1][i] * 0.85, 0, [1, 1, -1, -1][i]).normalize();
+    const r = 0.5 * Math.hypot(size.x, size.z);
+    const hfov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * this.camera.aspect);
+    const d = (r / Math.tan(hfov / 2)) * 1.05 + 2;
+    const eye = 1.6;
+    this.camera.position.set(center.x + dir.x * d, eye, center.z + dir.z * d);
+    this.orbit.target.set(center.x, Math.min(eye + size.y * 0.25, size.y * 0.5), center.z);
+    this.camera.lookAt(this.orbit.target);
+    this.orbit.update();
+  }
+
+  /** A large still image of the current view (PNG bytes), longSide pixels on its longer side. */
+  async renderImage(longSide = 2560) {
+    const { renderer } = this;
+    const w = this.container.clientWidth, h = this.container.clientHeight;
+    const pr = renderer.getPixelRatio();
+    const k = Math.min(4, longSide / Math.max(w, h));
+    renderer.setPixelRatio(k);
+    renderer.setSize(w, h, false);
+    if (this.composer) { this.composer.setPixelRatio(k); this.composer.setSize(w, h); this.composer.render(); } else renderer.render(this.scene, this.camera);
+    const png = await new Promise((resolve) => renderer.domElement.toBlob((b) => b.arrayBuffer().then(resolve), 'image/png'));
+    renderer.setPixelRatio(pr);
+    renderer.setSize(w, h, false);
+    if (this.composer) { this.composer.setPixelRatio(pr); this.composer.setSize(w, h); }
+    return png;
+  }
+
+  /** Distance at which a sphere of radius r fits the view in both directions. */
+  _fitDistance(r) {
+    const vfov = THREE.MathUtils.degToRad(this.camera.fov);
+    const hfov = 2 * Math.atan(Math.tan(vfov / 2) * this.camera.aspect);
+    return (r / Math.sin(Math.min(vfov, hfov) / 2)) * 1.02;
+  }
+
+  /** Roof meshes from a roofPlan (metres; y = 0 is the top of the walls). */
+  _buildRoof(rp, wallMat, { color, edge = 'none', H = 0 } = {}) {
+    if (!rp) return null;
+    const group = new THREE.Group();
+    group.name = 'Roof';
+    const add = (geo, material) => {
+      const mesh = new THREE.Mesh(geo, material);
+      mesh.name = 'Roof';
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    };
+    if (rp.kind === 'flat') {
+      const mat = new THREE.MeshStandardMaterial({ color: color || '#6e737a', roughness: 0.9 });
+      this._mats.push(mat);
+      for (const [x0, z0, x1, z1] of rp.rects) {
+        const g = new THREE.BoxGeometry(x1 - x0, 0.22, z1 - z0);
+        g.translate((x0 + x1) / 2, 0.11, (z0 + z1) / 2);
+        add(g, mat);
+      }
+      this._roofTrim(group, rp, edge, mat, wallMat, H);
+      return group;
+    }
+    const tiles = new THREE.MeshStandardMaterial({ color: color || '#9a4b36', roughness: 0.85, side: THREE.DoubleSide });
+    const gableMat = wallMat.clone();
+    gableMat.side = THREE.DoubleSide;
+    this._mats.push(tiles, gableMat);
+    const tris = (...faces) => {
+      const pos = [];
+      for (const f of faces) for (let i = 1; i < f.length - 1; i++) pos.push(...f[0], ...f[i], ...f[i + 1]);
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.computeVertexNormals();
+      return g;
+    };
+    const { tiles: roofTiles, gables } = roofFaces(rp);
+    add(tris(...roofTiles), tiles);
+    if (gables.length) {
+      // Gable walls in the facade finish: texture coordinates along the wall and up from the floor.
+      const g = tris(...gables);
+      const pos = g.attributes.position, uv = new Float32Array(pos.count * 2);
+      for (let i = 0; i < pos.count; i += 3) {
+        const ax = pos.getX(i + 1) - pos.getX(i), az = pos.getZ(i + 1) - pos.getZ(i);
+        const L = Math.hypot(ax, az) || 1;
+        for (let j = i; j < i + 3; j++) { uv[j * 2] = (pos.getX(j) * ax + pos.getZ(j) * az) / L; uv[j * 2 + 1] = pos.getY(j) + H; }
+      }
+      g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      add(g, gableMat);
+    }
+    this._roofTrim(group, rp, edge, tiles, wallMat, H);
+    return group;
+  }
+
+  /** Fascia boards along the roof's edges, or a parapet round a flat roof. */
+  _roofTrim(group, rp, edge, roofMat, wallMat, H) {
+    const trim = roofTrim(rp, edge);
+    const fasciaMat = new THREE.MeshStandardMaterial({ color: roofMat.color.clone().multiplyScalar(0.8), roughness: 0.7 });
+    this._mats.push(fasciaMat);
+    for (const p of trim.fascia) { const m = edgeBox(p.a, p.b, p.h, p.t, p.n, true, fasciaMat); if (m) { m.name = 'Fascia'; group.add(m); } }
+    for (const p of trim.parapet) {
+      // Lengthen each piece by its thickness at both ends so the corners close.
+      const L = Math.hypot(p.b[0] - p.a[0], p.b[2] - p.a[2]) || 1, ux = (p.b[0] - p.a[0]) / L, uz = (p.b[2] - p.a[2]) / L;
+      const a = [p.a[0] - ux * p.t, p.a[1], p.a[2] - uz * p.t], b = [p.b[0] + ux * p.t, p.b[1], p.b[2] + uz * p.t];
+      const m = edgeBox(a, b, p.h, p.t, p.n, false, wallMat);
+      if (m) { m.name = 'Parapet'; group.add(m); }
+    }
+  }
+
+  /** Rebuild the model. */
+  setModel(m) {
+    const firstBuild = !this.bounds;
+    this._clearModel();
+    if (!m || !m.levels?.length) return;
+    const { width, height, ppm, image, settings } = m;
+    const S = 1 / ppm;
+    const H = settings.wallHeight;
+    const storey = H + SLAB;
+    const toX = (px) => px * S;
+    const toZ = (py) => py * S;
+
+    const side = new THREE.MeshStandardMaterial({ color: settings.wallColor || '#f3efe7', roughness: 0.92 });
+    const top = new THREE.MeshStandardMaterial({ color: '#3d424a', roughness: 0.8 });
+    const wallMats = [side, side, top, side, side, side];
+    // Outside finishes (textures in metres), one material each.
+    const facadeMats = new Map();
+    const facadeMat = (id) => {
+      const f = facadeFinish(id || settings.facade || DEFAULT_FACADE);
+      if (!facadeMats.has(f.id)) {
+        const t = finishTexture(f);
+        t.repeat.set(1 / f.tile, 1 / f.tile);
+        const metal = f.pattern === 'ribs';
+        const mm = new THREE.MeshStandardMaterial({ map: t, roughness: metal ? 0.5 : 0.92, metalness: metal ? 0.35 : 0 });
+        facadeMats.set(f.id, mm);
+        this._mats.push(mm);
+      }
+      return facadeMats.get(f.id);
+    };
+    const outside = facadeMat(null);
+    /** Materials for an outer wall piece: its finish on the outside face (side from outsideSide), the inside colour on the other. */
+    const extMats = (s, sideOut) => {
+      if (sideOut === null) return wallMats;
+      const f = facadeMat(s.facade);
+      return [f, f, top, top, sideOut === -1 ? side : f, sideOut === 1 ? side : f];
+    };
+    const frameColor = settings.frameColor || FRAME_COLORS[0].color;
+    const glass = new THREE.MeshStandardMaterial({ color: '#a8d8ff', transparent: true, opacity: 0.35, roughness: 0.05, metalness: 0.1, depthWrite: false });
+    const frame = new THREE.MeshStandardMaterial({ color: '#6b5a48', roughness: 0.6 });
+    const leaf = new THREE.MeshStandardMaterial({ color: '#a07850', roughness: 0.7 });
+    const winFrame = new THREE.MeshStandardMaterial({ color: frameColor, roughness: 0.45, metalness: 0.2 });
+    const frontDoor = new THREE.MeshStandardMaterial({ color: frameColor, roughness: 0.5, metalness: 0.15 });
+    const sillMat = new THREE.MeshStandardMaterial({ color: '#c9ccd0', roughness: 0.5, metalness: 0.3 });
+    const darkGlass = new THREE.MeshStandardMaterial({ color: '#2a3440', roughness: 0.1, metalness: 0.4 });
+    this._mats.push(side, top, glass, frame, leaf, winFrame, frontDoor, sillMat, darkGlass);
+    this.setLook(settings.look || 'simple');
+    const matCache = new Map();
+    const mat = (color, opts = {}) => {
+      const key = color + JSON.stringify(opts);
+      if (!matCache.has(key)) {
+        const mm = new THREE.MeshStandardMaterial({ color, roughness: 0.75, ...opts });
+        matCache.set(key, mm);
+        this._mats.push(mm);
+      }
+      return matCache.get(key);
+    };
+
+    const box = (s, y0, y1, mats, extend = 0) => {
+      const L = Math.hypot(s.x2 - s.x1, s.y2 - s.y1) * S + extend * 2;
+      const T = Math.max(0.03, s.thickness * S);
+      if (L <= 0.001 || y1 - y0 <= 0.001) return null;
+      const geo = new THREE.BoxGeometry(L, y1 - y0, T);
+      worldUV(geo, L, y1 - y0, T, y0);
+      const mesh = new THREE.Mesh(geo, mats);
+      mesh.position.set(toX((s.x1 + s.x2) / 2), (y0 + y1) / 2, toZ((s.y1 + s.y2) / 2));
+      mesh.rotation.y = -Math.atan2(s.y2 - s.y1, s.x2 - s.x1);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      return mesh;
+    };
+
+    this.labelObjs = [];
+    let active = null;
+    m.levels.forEach((lv, li) => {
+      const group = new THREE.Group();
+      group.name = lv.name || `Floor ${li}`;
+      group.position.y = lv.elevation || 0;
+      // Upper floors: walls run down through the floor slab so the storeys meet without a gap.
+      const k = lv.index ?? li; // which storey this is (0 = ground floor)
+      const base = k ? -SLAB : 0;
+
+      const wallGroup = new THREE.Group();
+      wallGroup.name = 'Walls';
+      const outSide = (s) => outsideSide(s, lv.labels, width, height, ppm);
+      for (const s of lv.walls) {
+        const mesh = box(s, base, H, s.kind === 'exterior' ? extMats(s, outSide(s)) : wallMats, s.extendEnds ? (s.thickness * S) / 2 : 0);
+        if (mesh) { mesh.name = `Wall ${s.id}`; wallGroup.add(mesh); }
+      }
+
+      const openGroup = new THREE.Group();
+      openGroup.name = 'Openings';
+      // Wall above and below an opening: the finish of the wall it is in (outer walls look different).
+      const hostOf = (o) => {
+        const tol = Math.max(2, o.thickness);
+        return lv.walls.find((w) => [[o.x1, o.y1], [o.x2, o.y2]].some(([x, y]) =>
+          Math.hypot(x - w.x1, y - w.y1) <= tol || Math.hypot(x - w.x2, y - w.y2) <= tol));
+      };
+      /** A piece of the opening from a to b (px along it), shifted sideways by off px, t px thick. */
+      const part = (o, a, b, t, off = 0) => {
+        const L = Math.hypot(o.x2 - o.x1, o.y2 - o.y1) || 1;
+        const ux = (o.x2 - o.x1) / L, uy = (o.y2 - o.y1) / L, nx = -uy * off, ny = ux * off;
+        return { x1: o.x1 + ux * a + nx, y1: o.y1 + uy * a + ny, x2: o.x1 + ux * b + nx, y2: o.y1 + uy * b + ny, thickness: t };
+      };
+      for (const o of lv.openings) {
+        const otop = o.type === 'window' ? settings.windowTop : settings.doorHeight;
+        const host = hostOf(o);
+        const ext = host?.kind === 'exterior';
+        const sideOut = ext ? outSide(o) : null;
+        const om = ext ? extMats({ ...o, facade: host.facade }, sideOut) : wallMats;
+        const L = Math.hypot(o.x2 - o.x1, o.y2 - o.y1);
+        const Lm = L * S;
+        const lintel = box(o, Math.min(otop, H), H, om);
+        if (lintel) openGroup.add(lintel);
+        if (o.type === 'window') {
+          const y0 = Math.min(settings.sillHeight, H), y1 = Math.min(otop, H);
+          const sill = box(o, base, y0, om);
+          if (sill) openGroup.add(sill);
+          const pane = box({ ...o, thickness: Math.max(1, o.thickness * 0.15) }, y0, y1, glass);
+          if (pane) { pane.castShadow = false; openGroup.add(pane); }
+          // Frame: jambs, head and bottom rail, with mullions on wide windows and a transom on tall ones.
+          const fw = 0.06 * ppm, fd = Math.min(o.thickness * 0.6, 0.08 * ppm);
+          const add = (mesh) => mesh && openGroup.add(mesh);
+          add(box(part(o, 0, fw, fd), y0, y1, winFrame));
+          add(box(part(o, L - fw, L, fd), y0, y1, winFrame));
+          add(box(part(o, fw, L - fw, fd), y1 - 0.06, y1, winFrame));
+          add(box(part(o, fw, L - fw, fd), y0, y0 + 0.06, winFrame));
+          const panes = Lm > 1.3 ? Math.round(Lm / 0.9) : 1;
+          for (let i = 1; i < panes; i++) { const c = (L * i) / panes; add(box(part(o, c - fw / 2, c + fw / 2, fd), y0, y1, winFrame)); }
+          if (y1 - y0 > 1.3) { const ty = y1 - (y1 - y0) * 0.28; add(box(part(o, fw, L - fw, fd), ty - 0.03, ty + 0.03, winFrame)); }
+          // Outside sill board, sticking out a little.
+          if (ext) add(box({ ...o, thickness: o.thickness + 0.1 * ppm }, y0 - 0.03, y0, sillMat));
+        } else {
+          if (base < 0) { const sl = box(o, base, 0, om); if (sl) openGroup.add(sl); }
+          const ux = (o.x2 - o.x1) / L, uy = (o.y2 - o.y1) / L;
+          const jw = Math.min(0.05 * ppm, L * 0.1);
+          const doorTop = Math.min(otop, H);
+          for (const [a, b] of [[0, jw], [L - jw, L]]) {
+            const j = box({ x1: o.x1 + ux * a, y1: o.y1 + uy * a, x2: o.x1 + ux * b, y2: o.y1 + uy * b, thickness: o.thickness * 1.05 }, 0, doorTop, ext ? winFrame : frame);
+            if (j) openGroup.add(j);
+          }
+          if (ext) {
+            // Front doors are shown closed, in the frame colour, with a narrow glass strip.
+            const d = box(part(o, jw, L - jw, 0.05 * ppm), 0, doorTop - 0.02, frontDoor);
+            if (d) { d.name = `Door ${o.id}`; openGroup.add(d); }
+            const latchAtEnd = o.hinge !== 2; // the glass strip goes on the handle side
+            const g0 = latchAtEnd ? L - jw - 0.28 * ppm : jw + 0.16 * ppm;
+            const strip = box(part(o, g0, g0 + 0.12 * ppm, 0.06 * ppm), 0.3, doorTop - 0.3, darkGlass);
+            if (strip) openGroup.add(strip);
+          } else {
+            // Inside doors stand open 90° on their hinge side.
+            const sw = doorSwing(o);
+            const [hx, hy] = sw.hinge;
+            const off = o.thickness / 2; // the leaf hangs at the face of the wall it opens towards
+            const bx = hx + sw.ux * jw + sw.nx * off, by = hy + sw.uy * jw + sw.ny * off;
+            const lw = sw.W - 2 * jw;
+            const d = box({ x1: bx, y1: by, x2: bx + sw.nx * lw, y2: by + sw.ny * lw, thickness: 0.04 * ppm }, 0, doorTop - 0.02, leaf);
+            if (d) { d.name = `Door ${o.id}`; openGroup.add(d); }
+          }
+        }
+      }
+
+      // Paint on the walls of rooms that have their own wall colour.
+      const paint = {};
+      for (const [id, f] of Object.entries(lv.roomFinish || {})) if (f.wall) paint[id] = f.wall;
+      for (const pn of wallPaint([...lv.walls, ...lv.openings], lv.labels, width, height, ppm, paint)) {
+        const sg = pn.seg;
+        const spans = !sg.type ? [[0, H]] : sg.type === 'window'
+          ? [[0, Math.min(settings.sillHeight, H)], [Math.min(settings.windowTop, H), H]] : [[Math.min(settings.doorHeight, H), H]];
+        const L = Math.hypot(sg.x2 - sg.x1, sg.y2 - sg.y1) || 1;
+        const ux = (sg.x2 - sg.x1) / L, uy = (sg.y2 - sg.y1) / L;
+        const nx = -uy * pn.s, ny = ux * pn.s;
+        const off = Math.max(0.03, sg.thickness * S) / 2 + 0.003;
+        const t = (pn.a + pn.b) / 2;
+        for (const [y0, y1] of spans) {
+          if (y1 - y0 < 0.01) continue;
+          const pm = new THREE.Mesh(new THREE.PlaneGeometry((pn.b - pn.a) * S, y1 - y0), mat(pn.color, { roughness: 0.92 }));
+          pm.name = 'Paint';
+          pm.position.set(toX(sg.x1 + ux * t) + nx * off, (y0 + y1) / 2, toZ(sg.y1 + uy * t) + ny * off);
+          pm.rotation.y = Math.atan2(nx, ny);
+          pm.receiveShadow = true;
+          wallGroup.add(pm);
+        }
+      }
+
+      // Floor: room colours (or the original plan) painted onto a plane, with openings where stairs come up.
+      const floorCanvas = document.createElement('canvas');
+      const fs = Math.min(1, 2048 / Math.max(width, height));
+      floorCanvas.width = Math.max(1, Math.round(width * fs));
+      floorCanvas.height = Math.max(1, Math.round(height * fs));
+      const fctx = floorCanvas.getContext('2d');
+      const usePlan = settings.floorStyle === 'plan' && image && k === 0;
+      if (usePlan) fctx.drawImage(image, 0, 0, floorCanvas.width, floorCanvas.height);
+      if (lv.labels) {
+        // Each room: its own finish if it has one, otherwise the model's floor style (the plan image shows through).
+        const wood = settings.floorStyle === 'wood';
+        const look = lv.rooms.map((r) => floorFinish(lv.roomFinish?.[r.id]?.floor) || (usePlan ? null : wood ? WOOD : { color: roomColor(r.id) }));
+        const full = document.createElement('canvas');
+        full.width = width; full.height = height;
+        const ctx = full.getContext('2d');
+        const id = ctx.createImageData(width, height);
+        const lut = look.map((f) => f && hexToRgb(f.color));
+        for (let i = 0; i < lv.labels.length; i++) {
+          const l = lv.labels[i];
+          if (!l || !lut[l - 1]) continue;
+          const c = lut[l - 1];
+          id.data[i * 4] = c[0]; id.data[i * 4 + 1] = c[1]; id.data[i * 4 + 2] = c[2]; id.data[i * 4 + 3] = 255;
+        }
+        ctx.putImageData(id, 0, 0);
+        fctx.drawImage(full, 0, 0, floorCanvas.width, floorCanvas.height);
+        // Planks, tiles and carpet texture, each over only the rooms that have it.
+        const groups = new Map();
+        look.forEach((f, i) => { if (f?.pattern) groups.set(f, [...(groups.get(f) || []), i + 1]); });
+        for (const [f, ids] of groups) drawPattern(fctx, floorCanvas, lv.labels, width, height, fs, new Set(ids), f, ppm * fs);
+      }
+      for (const st of (lv.below?.items || []).filter((x) => x.type === 'stairs')) {
+        fctx.save();
+        fctx.translate(st.x * fs, st.y * fs);
+        fctx.rotate(((st.rot || 0) * Math.PI) / 180);
+        fctx.clearRect((-st.w / 2) * fs, (-st.d / 2) * fs, st.w * fs, st.d * fs);
+        fctx.restore();
+      }
+      const tex = new THREE.CanvasTexture(floorCanvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+      const floorMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85, transparent: !usePlan, alphaTest: 0.5, side: k ? THREE.DoubleSide : THREE.FrontSide });
+      this._mats.push(floorMat);
+      this._texs.push(tex);
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(width * S, height * S), floorMat);
+      floor.name = 'Floor';
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.set((width * S) / 2, 0.005, (height * S) / 2);
+      floor.receiveShadow = true;
+
+      // Furniture and stairs (stairs rise one storey), balconies and columns.
+      const itemGroup = new THREE.Group();
+      itemGroup.name = 'Furniture';
+      const topFloor = !!lv.top;
+      for (const it of lv.items || []) {
+        const finish = it.type === 'column' ? facadeMat(it.facade || 'boards-dark') : null;
+        // Your own models; one that is missing from the project shows as a grey box.
+        const own = it.type === 'model' ? placeModel(it.model, it.w * S, it.d * S) : null;
+        const g = own
+          || (FURNITURE[it.type]?.site
+            ? buildSiteItem(it.type, it.w * S, it.d * S, mat, itemSeed(it.id))
+            : buildItem(it.type, it.w * S, it.d * S, storey, mat, { k, H, topFloor, finish }));
+        g.name = `${it.type === 'model' ? modelName(it) : FURNITURE[it.type]?.name || it.type} ${it.id}`;
+        g.position.set(toX(it.x), 0, toZ(it.y));
+        g.rotation.y = (-(it.rot || 0) * Math.PI) / 180;
+        itemGroup.add(g);
+      }
+
+      // Railings, 1 m high with balusters about 11 cm apart, along plan segments.
+      const railMat = mat('#2f3236', { roughness: 0.45, metalness: 0.3 });
+      const railing = (e) => {
+        const ax = toX(e.x1), az = toZ(e.y1), bx = toX(e.x2), bz = toZ(e.y2);
+        const len = Math.hypot(bx - ax, bz - az);
+        const rail = new THREE.Group();
+        rail.name = 'Railing';
+        rail.position.set((ax + bx) / 2, 0, (az + bz) / 2);
+        rail.rotation.y = -Math.atan2(bz - az, bx - ax);
+        const piece = (w, h, d, x, y) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), railMat); m.position.set(x, y + h / 2, 0); m.castShadow = true; rail.add(m); };
+        piece(len + 0.05, 0.05, 0.05, 0, 0.95);                    // handrail
+        piece(len, 0.03, 0.03, 0, 0.08);                            // bottom rail
+        const n = Math.max(1, Math.round(len / 0.11));
+        for (let i = 0; i <= n; i++) piece(i === 0 || i === n ? 0.06 : 0.02, i === 0 || i === n ? 1.0 : 0.87, i === 0 || i === n ? 0.06 : 0.02, -len / 2 + (len * i) / n, i === 0 || i === n ? 0 : 0.08);
+        itemGroup.add(rail);
+      };
+      // Round the opening where stairs come up inside from the floor below (not on the side you step off).
+      const stairsBelow = (lv.below?.items || []).filter((x) => x.type === 'stairs');
+      for (const st of stairsBelow) {
+        if (!arrivesInside(st, lv.labels, width, height)) continue; // outside stairs arrive at a balcony
+        for (const e of stairRails(st, lv.walls, ppm)) railing(e);
+      }
+      // Round balconies and galleries on upper floors: their open edges.
+      if (k > 0) {
+        const balconies = (lv.items || []).filter((x) => x.type === 'landing');
+        for (const b of balconies) for (const e of balconyRails(b, lv.walls, balconies, stairsBelow, ppm)) railing(e);
+      }
+
+      group.add(floor, wallGroup, openGroup, itemGroup);
+      this.model.add(group);
+
+      // Room labels for the floor being edited.
+      if (li === m.active || (m.active == null && li === 0)) {
+        active = { lv, elevation: lv.elevation || 0, wallGroup, floor };
+        // No labels under a roof, or on a floor covered by the floors shown above it.
+        const covered = li < m.levels.length - 1 || (m.roof && m.roof.kind !== 'none');
+        if (settings.showLabels && lv.rooms && !covered) {
+          for (const r of lv.rooms) {
+            const name = lv.roomNames?.[r.id];
+            const m2 = r.areaPx / (ppm * ppm);
+            if (settings.labelMode === 'named' && !name) continue;
+            if (m2 < (settings.labelMinArea || 0)) continue;
+            const el = document.createElement('div');
+            el.className = 'room-label3d';
+            el.innerHTML = `${name ? `<b>${escapeHtml(name)}</b>` : ''}<span>${(r.areaPx / (ppm * ppm)).toFixed(1)} m²</span>`;
+            const obj = new CSS2DObject(el);
+            obj.position.set(toX(r.label[0]), (lv.elevation || 0) + 0.1, toZ(r.label[1]));
+            this.scene.add(obj);
+            this.labelObjs.push(obj);
+          }
+        }
+      }
+    });
+
+    // Roof over the top floor, when it is in view.
+    if (m.roof && m.roof.kind !== 'none') {
+      const lv = m.levels[m.levels.length - 1];
+      // Balconies (galleries) and columns on the top floor are under the roof.
+      const cover = (lv.items || []).filter((it) => it.type === 'landing' || it.type === 'column');
+      const roof = this._buildRoof(roofPlan(lv.walls, lv.openings, ppm, { ...m.roof, cover }), outside, { color: m.roof.color, edge: m.roof.edge, H: (lv.elevation || 0) + H });
+      if (roof) { roof.position.y = (lv.elevation || 0) + H; this.model.add(roof); }
+    }
+
+    // Bounds, shadows and camera: all visible floors.
+    this.model.updateMatrixWorld(true); // floors are raised by their group: apply that before measuring
+    // The camera frames the building; shadows cover the trees, cars and paving round it as well.
+    const bb = new THREE.Box3(), all = new THREE.Box3();
+    this.model.traverse((o) => {
+      if (!o.isMesh || o.name === 'Floor' || o.name === 'Roof') return;
+      all.expandByObject(o);
+      if (!o.userData.site) bb.expandByObject(o);
+    });
+    if (bb.isEmpty()) bb.setFromObject(this.model);
+    if (all.isEmpty()) all.copy(bb);
+    const size = bb.getSize(new THREE.Vector3());
+    const center = bb.getCenter(new THREE.Vector3());
+    const a = active || { lv: m.levels[0], elevation: 0 };
+    this.bounds = { center, size, rooms: a.lv.rooms, ppm, labels: a.lv.labels, width, eyeY: a.elevation + 1.6 };
+    const allSize = all.getSize(new THREE.Vector3()), allCenter = all.getCenter(new THREE.Vector3());
+    const r = Math.max(allSize.x, allSize.z) * 0.75 + 2;
+    const sc = this.sun.shadow.camera;
+    sc.left = -r; sc.right = r; sc.top = r; sc.bottom = -r; sc.near = 0.5; sc.far = r * 6;
+    sc.updateProjectionMatrix();
+    this.sun.target.position.copy(allCenter);
+    this.sun.position.copy(allCenter).add(new THREE.Vector3(r * 0.8, r * 1.8, r * 0.6));
+    if (firstBuild || m.refit) this.resetView();
+  }
+
+  resetView() {
+    if (!this.bounds) return;
+    this.setWalk(false);
+    const { center, size } = this.bounds;
+    const r = Math.max(2, 0.5 * Math.hypot(size.x, size.y, size.z));
+    const dir = new THREE.Vector3(0.45, 0.75, 0.8).normalize();
+    // Aim at the middle of what is shown: an upper floor on its own, or a whole tall building.
+    this.camera.position.copy(center).addScaledVector(dir, this._fitDistance(r));
+    this.orbit.target.copy(center);
+    this.orbit.update();
+    this.autoFit = 'overview';
+  }
+
+  topView() {
+    if (!this.bounds) return;
+    this.setWalk(false);
+    const { center, size } = this.bounds;
+    const vfov = THREE.MathUtils.degToRad(this.camera.fov);
+    const needV = size.z / 2 / Math.tan(vfov / 2);
+    const needH = size.x / 2 / (Math.tan(vfov / 2) * this.camera.aspect);
+    const topY = center.y + size.y / 2;
+    this.camera.position.set(center.x, topY + Math.max(needV, needH) * 1.1 + 2, center.z + 0.001);
+    this.orbit.target.copy(center).setY(topY - size.y);
+    this.orbit.update();
+    this.autoFit = 'top';
+  }
+
+  setWalk(on) {
+    if (on === !!this.walking) return;
+    if (on) {
+      if (!this.bounds) return;
+      this.walking = true;
+      this.autoFit = null;
+      // Start in the middle of the largest room.
+      const { rooms, ppm } = this.bounds;
+      const big = rooms && rooms.length ? [...rooms].sort((a, b) => b.areaPx - a.areaPx)[0] : null;
+      const eye = this.bounds.eyeY ?? 1.6;
+      const p = big ? new THREE.Vector3(big.label[0] / ppm, eye, big.label[1] / ppm) : this.bounds.center.clone().setY(eye);
+      this.camera.position.copy(p);
+      this.camera.lookAt(p.x + 1, eye, p.z);
+      this.orbit.enabled = false;
+      this.walk.lock();
+    } else {
+      this.walking = false;
+      this.orbit.enabled = true;
+      if (this.walk.isLocked) this.walk.unlock();
+      if (this.bounds) {
+        this.orbit.target.copy(this.camera.position).add(this.camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(3)).setY(0.5);
+      }
+    }
+    this.onWalkChange?.(!!this.walking);
+  }
+
+  _stepWalk(dt) {
+    const k = this.keys;
+    const speed = (k.ShiftLeft || k.ShiftRight ? 4.5 : 2.2) * dt;
+    if (k.KeyW || k.ArrowUp) this.walk.moveForward(speed);
+    if (k.KeyS || k.ArrowDown) this.walk.moveForward(-speed);
+    if (k.KeyA || k.ArrowLeft) this.walk.moveRight(-speed);
+    if (k.KeyD || k.ArrowRight) this.walk.moveRight(speed);
+    this.camera.position.y = this.bounds?.eyeY ?? 1.6;
+  }
+
+  exportGLB() {
+    const exporter = new GLTFExporter();
+    return new Promise((resolve, reject) => {
+      exporter.parse(this.model, (glb) => resolve(glb), reject, { binary: true });
+    });
+  }
+
+  screenshot() {
+    this.renderer.render(this.scene, this.camera);
+    return new Promise((resolve) => this.renderer.domElement.toBlob((b) => b.arrayBuffer().then(resolve), 'image/png'));
+  }
+
+  _clearModel() {
+    for (const o of this.labelObjs || []) { o.element.remove(); this.scene.remove(o); }
+    this.labelObjs = [];
+    this.model.traverse((o) => { if (o.geometry && !o.userData.shared) o.geometry.dispose(); }); // shared: your own models, kept for reuse
+    this.model.clear();
+    for (const m of this._mats || []) m.dispose();
+    for (const t of this._texs || []) t.dispose();
+    this._mats = [];
+    this._texs = [];
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.raf);
+    this.ro.disconnect();
+    window.removeEventListener('keydown', this._onKey);
+    window.removeEventListener('keyup', this._onKey);
+    this._clearModel();
+    this.orbit.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+    this.labelRenderer.domElement.remove();
+  }
+}
+
+/**
+ * A simple 3D model of a furniture item, W × D metres, centred on the origin, standing on y = 0.
+ * Local −z is the back (headboard, sofa back, top of the stairs). wallH is the wall height (stairs rise to it).
+ */
+function buildItem(type, W, D, wallH, mat, { k = 0, H = wallH, topFloor = false, finish = null } = {}) {
+  const f = FURNITURE[type] || { color: '#aaaaaa', h: 0.8 };
+  const g = new THREE.Group();
+  const add = (w, h, d, x, y, z, m) => {
+    if (w <= 0 || h <= 0 || d <= 0) return;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+    mesh.position.set(x, y + h / 2, z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    g.add(mesh);
+  };
+  const body = mat(f.color);
+  const white = mat('#f4f6f8', { roughness: 0.35 });
+  const back = -D / 2, front = D / 2;
+  switch (type) {
+    case 'bed': case 'single': {
+      add(W, 0.3, D, 0, 0, 0, body);                                    // frame
+      add(W - 0.06, 0.2, D - 0.08, 0, 0.3, 0.02, mat('#fbfaf7'));      // mattress
+      add(W, 0.95, 0.06, 0, 0, back + 0.03, body);                      // headboard
+      add(W - 0.04, 0.06, D * 0.62, 0, 0.47, front - D * 0.31, mat('#7d93ad', { roughness: 0.95 })); // blanket
+      const n = type === 'bed' ? 2 : 1, pw = (W * 0.8) / n;
+      for (let i = 0; i < n; i++) add(pw * 0.9, 0.12, 0.35, -W * 0.4 + pw * (i + 0.5), 0.5, back + 0.3, mat('#ffffff', { roughness: 0.95 }));
+      break;
+    }
+    case 'sofa': {
+      const fabric = mat(f.color, { roughness: 0.95 });
+      const arm = Math.min(0.2, W * 0.12);
+      add(W, 0.42, D, 0, 0, 0, fabric);
+      add(W, 0.4, 0.22, 0, 0.42, back + 0.11, fabric);
+      add(arm, 0.2, D, -W / 2 + arm / 2, 0.42, 0, fabric);
+      add(arm, 0.2, D, W / 2 - arm / 2, 0.42, 0, fabric);
+      break;
+    }
+    case 'table': case 'desk': {
+      const top = 0.74, leg = 0.05, t = 0.04;
+      add(W, t, D, 0, top - t, 0, body);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) add(leg, top - t, leg, sx * (W / 2 - leg), 0, sz * (D / 2 - leg), body);
+      break;
+    }
+    case 'counter': {
+      add(W, 0.86, D - 0.03, 0, 0, 0.015, body);
+      add(W, 0.04, D, 0, 0.86, 0, mat('#4a4f57', { roughness: 0.4 }));  // worktop
+      break;
+    }
+    case 'bathtub': {
+      add(W, 0.55, D, 0, 0, 0, white);
+      add(W - 0.14, 0.01, D - 0.14, 0, 0.5, 0, mat('#9fd0ee', { roughness: 0.1 }));
+      break;
+    }
+    case 'shower': {
+      add(W, 0.05, D, 0, 0, 0, white);
+      const glass = mat('#bfe3f7', { transparent: true, opacity: 0.3, roughness: 0.05, depthWrite: false });
+      add(W, 1.95, 0.01, 0, 0.05, front, glass);
+      add(0.01, 1.95, D, W / 2, 0.05, 0, glass);
+      break;
+    }
+    case 'toilet': {
+      add(W, 0.8, 0.18, 0, 0, back + 0.09, white);                         // tank
+      add(W * 0.85, 0.42, D - 0.18, 0, 0, back + 0.18 + (D - 0.18) / 2, white); // bowl
+      break;
+    }
+    case 'sink': {
+      add(W, 0.8, D, 0, 0, 0, mat('#d7d0c4'));
+      add(W, 0.05, D, 0, 0.8, 0, white);
+      break;
+    }
+    case 'landing': {
+      // A balcony or gallery: on upper floors a slab whose top is the floor level (railings are added
+      // along its open edges, see balconyRails); on the ground floor a low terrace.
+      if (k > 0) add(W, SLAB, D, 0, -SLAB, 0, body);
+      else add(W, 0.15, D, 0, 0, 0, mat('#9c9a94', { roughness: 0.9 }));
+      break;
+    }
+    case 'column': {
+      // Floor to floor; on the top floor up to the roof.
+      const h = topFloor ? H : wallH;
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(W, h, D), finish || body);
+      worldUV(mesh.geometry, W, h, D);
+      mesh.position.y = h / 2;
+      mesh.castShadow = mesh.receiveShadow = true;
+      g.add(mesh);
+      break;
+    }
+    case 'stairs': {
+      // Solid flight rising towards the back, up to the wall height.
+      const n = Math.max(3, Math.round(wallH / 0.18));
+      const rise = wallH / n, run = D / n;
+      for (let i = 0; i < n; i++) add(W, rise * (i + 1), run, 0, 0, front - run * (i + 0.5), body);
+      // Handrails on both sides, 0.9 m above the nosing line, on a baluster from every step.
+      const rail = mat('#3f444c', { roughness: 0.45 });
+      const RH = 0.9, angle = Math.atan2(wallH, D), L = Math.hypot(wallH, D);
+      for (const sx of [-1, 1]) {
+        const x = sx * (W / 2 - 0.03);
+        const top = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, L + 0.1), rail);
+        top.position.set(x, RH + wallH / 2, 0);
+        top.rotation.x = angle;
+        top.castShadow = true;
+        g.add(top);
+        for (let i = 0; i < n; i++) {
+          const z = front - run * (i + 0.5), y0 = rise * (i + 1);
+          const yRail = RH + (wallH * (front - z)) / D;
+          add(0.025, yRail - y0, 0.025, x, y0, z, rail);
+        }
+        add(0.07, RH + 0.05, 0.07, x, 0, front - 0.04, rail); // newel post at the bottom
+      }
+      break;
+    }
+    default:
+      add(W, f.h || 0.8, D, 0, 0, 0, body);
+  }
+  return g;
+}
+
+const WOOD = { color: '#c9a27a', pattern: 'planks' };
+
+/** Draw a floor pattern over the floor canvas, only where the room label is one of ids. */
+function drawPattern(fctx, canvas, labels, W, H, fs, ids, f, ppm) {
+  const w = canvas.width, h = canvas.height;
+  const layer = document.createElement('canvas');
+  layer.width = w; layer.height = h;
+  const lc = layer.getContext('2d');
+  if (f.pattern === 'planks') drawPlanks(lc, layer, ppm);
+  else if (f.pattern === 'tiles') {
+    const step = Math.max(3, (f.size || 0.3) * ppm);
+    lc.strokeStyle = f.grout || 'rgba(0,0,0,0.3)';
+    lc.lineWidth = Math.max(1, ppm * 0.008);
+    lc.beginPath();
+    for (let x = 0; x < w; x += step) { lc.moveTo(x, 0); lc.lineTo(x, h); }
+    for (let y = 0; y < h; y += step) { lc.moveTo(0, y); lc.lineTo(w, y); }
+    lc.stroke();
+    if (f.speckle) speckle(lc, w, h, ppm);
+  } else if (f.pattern === 'speckle') speckle(lc, w, h, ppm);
+  // Keep the pattern only inside these rooms.
+  const mask = lc.createImageData(w, h);
+  for (let y = 0; y < h; y++) {
+    const ly = Math.min(H - 1, Math.floor((y + 0.5) / fs)) * W;
+    for (let x = 0; x < w; x++) if (ids.has(labels[ly + Math.min(W - 1, Math.floor((x + 0.5) / fs))])) mask.data[(y * w + x) * 4 + 3] = 255;
+  }
+  const mc = document.createElement('canvas');
+  mc.width = w; mc.height = h;
+  mc.getContext('2d').putImageData(mask, 0, 0);
+  lc.globalCompositeOperation = 'destination-in';
+  lc.drawImage(mc, 0, 0);
+  fctx.drawImage(layer, 0, 0);
+}
+
+function speckle(ctx, w, h, ppm) {
+  const n = Math.min(60000, Math.round((w * h) / Math.max(4, ppm * ppm * 0.004)));
+  const sz = Math.max(1, ppm * 0.012);
+  for (let i = 0; i < n; i++) {
+    ctx.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.10)';
+    ctx.fillRect(Math.random() * w, Math.random() * h, sz, sz);
+  }
+}
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/** Subtle plank lines (on a clear layer that is then laid over the floor colour). */
+function drawPlanks(ctx, canvas, ppm) {
+  const plank = Math.max(3, ppm * 0.18);
+  ctx.save();
+  ctx.strokeStyle = 'rgba(90,60,30,0.25)';
+  ctx.lineWidth = Math.max(1, ppm * 0.008);
+  for (let y = 0; y < canvas.height; y += plank) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+    const row = Math.round(y / plank);
+    for (let x = ((row * 37) % 5) * ppm * 0.3; x < canvas.width; x += ppm * 1.5) {
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + plank); ctx.stroke();
+    }
+  }
+  for (let i = 0; i < 2500; i++) {
+    ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,240,220' : '80,50,20'},0.05)`;
+    ctx.fillRect(Math.random() * canvas.width, Math.random() * canvas.height, ppm * 0.4, Math.max(1, plank * 0.3));
+  }
+  ctx.restore();
+}

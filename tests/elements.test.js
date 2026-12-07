@@ -1,0 +1,127 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { computeRooms } from '../src/detection/core.js';
+import { balconyRails, arrivesInside } from '../src/lib/furniture.js';
+import { outsideSide } from '../src/lib/roomtools.js';
+import { roofPlan, roofFaces, roofTrim, outlineEdges, footprint } from '../src/lib/roof.js';
+import { roomOutlines } from '../src/lib/outline.js';
+import { buildModel } from '../src/lib/bim.js';
+import { writeIfc } from '../src/lib/ifc.js';
+
+// 400 x 300 page, 20 px per metre: a 15 x 10 m box (outer walls 0.5 m thick), front wall at y = 250.
+const PPM = 20, W = 400, H = 300;
+const box = (p = '') => [
+  { id: `top${p}`, x1: 50, y1: 50, x2: 350, y2: 50, thickness: 10, extendEnds: true, kind: 'exterior' },
+  { id: `bot${p}`, x1: 50, y1: 250, x2: 350, y2: 250, thickness: 10, extendEnds: true, kind: 'exterior' },
+  { id: `lft${p}`, x1: 50, y1: 50, x2: 50, y2: 250, thickness: 10, extendEnds: true, kind: 'exterior' },
+  { id: `rgt${p}`, x1: 350, y1: 50, x2: 350, y2: 250, thickness: 10, extendEnds: true, kind: 'exterior' },
+];
+// A gallery in front of the building: two 6 m pieces side by side, 1.5 m deep, against the front wall (outer face y = 255).
+const gallery = [
+  { id: 'g1', type: 'landing', x: 110, y: 270, w: 120, d: 30, rot: 0 },
+  { id: 'g2', type: 'landing', x: 230, y: 270, w: 120, d: 30, rot: 0 },
+];
+const len = (e) => Math.hypot(e.x2 - e.x1, e.y2 - e.y1);
+
+test('a gallery gets a railing on its open edges only', () => {
+  const walls = box();
+  const r1 = balconyRails(gallery[0], walls, gallery, [], PPM);
+  // Not along the wall (y = 255), not where it meets the other piece (x = 170): the front and the free end.
+  assert.ok(!r1.some((e) => e.y1 < 260 && e.y2 < 260), 'no railing against the wall');
+  assert.ok(!r1.some((e) => e.x1 > 165 && e.x2 > 165), 'no railing between the two pieces');
+  const total = r1.reduce((s, e) => s + len(e), 0);
+  assert.ok(Math.abs(total - (120 + 30)) < 3, `front + end: ${total}`);
+  // A balcony on its own away from walls: all four sides.
+  const free = { id: 'f', type: 'landing', x: 200, y: 150, w: 40, d: 20, rot: 0 };
+  assert.ok(Math.abs(balconyRails(free, [], [free], [], PPM).reduce((s, e) => s + len(e), 0) - 120) < 3);
+});
+
+test('stairs coming up from below leave a gap in the railing', () => {
+  // Outside stairs, 1 m wide, their top (back) at the front edge of the gallery (y = 285).
+  const st = { id: 's', type: 'stairs', x: 140, y: 285 + 30, w: 20, d: 60, rot: 0 };
+  const r = balconyRails(gallery[0], box(), gallery, [st], PPM);
+  const front = r.filter((e) => Math.abs(e.y1 - 285) < 1 && Math.abs(e.y2 - 285) < 1);
+  assert.equal(front.length, 2, 'the front railing is split');
+  const gap = front.map((e) => [Math.min(e.x1, e.x2), Math.max(e.x1, e.x2)]).sort((a, b) => a[0] - b[0]);
+  assert.ok(gap[0][1] <= 131 && gap[1][0] >= 149, `gap ${gap[0][1]}..${gap[1][0]} spans the stairs (130..150)`);
+  // Those stairs arrive outside, so the floor above gets no opening railing for them; stairs inside do.
+  const rooms = computeRooms(box(), [], W, H, { minArea: 100 });
+  assert.equal(arrivesInside(st, rooms.labels, W, H), false);
+  assert.equal(arrivesInside({ ...st, y: 150 }, rooms.labels, W, H), true);
+});
+
+test('the outside face of an outer wall is found from the rooms beside it', () => {
+  const walls = [...box(), { id: 'mid', x1: 200, y1: 50, x2: 200, y2: 250, thickness: 6, kind: 'interior' }];
+  const r = computeRooms(walls, [], W, H, { minArea: 100 });
+  // Direction +x along the top wall: side +1 is (−uy, ux) = (0, 1), i.e. down into the building.
+  assert.equal(outsideSide(walls[0], r.labels, W, H, PPM), -1);
+  assert.equal(outsideSide(walls[1], r.labels, W, H, PPM), 1);
+  assert.equal(outsideSide(walls[4], r.labels, W, H, PPM), null, 'rooms on both sides');
+  assert.equal(outsideSide(walls[0], null, W, H, PPM), 0, 'nothing known: both faces');
+});
+
+test('mono-pitch roof, fascia and parapet', () => {
+  const walls = box();
+  const shed = roofPlan(walls, [], PPM, { kind: 'shed', pitch: 10, overhang: 0.4 });
+  const f = roofFaces(shed);
+  assert.equal(f.tiles.length, 1);
+  assert.equal(f.gables.length, 3, 'two sloping end walls and the high side');
+  const ys = f.tiles[0].map((p) => p[1]);
+  assert.ok(Math.max(...ys) - Math.min(...ys) > 1.5, 'it slopes across the building');
+  assert.equal(roofTrim(shed, 'fascia').fascia.length, 4, 'fascia all round');
+  const gable = roofPlan(walls, [], PPM, { kind: 'gable', pitch: 30 });
+  assert.equal(roofTrim(gable, 'fascia').fascia.length, 6, 'eaves and verges, not the ridge');
+  const flat = roofPlan(walls, [], PPM, { kind: 'flat', overhang: 0 });
+  const par = roofTrim(flat, 'parapet').parapet;
+  assert.equal(par.length, 4);
+  // Every parapet piece points in towards the roof.
+  for (const p of par) {
+    const mid = [(p.a[0] + p.b[0]) / 2, (p.a[2] + p.b[2]) / 2];
+    assert.ok((10 - mid[0]) * p.n[0] + (7.5 - mid[1]) * p.n[1] > 0);
+  }
+});
+
+test('an L-shaped outline has six edges, and the roof covers a top-floor gallery', () => {
+  const L = [
+    { x1: 50, y1: 50, x2: 350, y2: 50, thickness: 10, extendEnds: true },
+    { x1: 350, y1: 50, x2: 350, y2: 150, thickness: 10, extendEnds: true },
+    { x1: 350, y1: 150, x2: 200, y2: 150, thickness: 10, extendEnds: true },
+    { x1: 200, y1: 150, x2: 200, y2: 250, thickness: 10, extendEnds: true },
+    { x1: 200, y1: 250, x2: 50, y2: 250, thickness: 10, extendEnds: true },
+    { x1: 50, y1: 250, x2: 50, y2: 50, thickness: 10, extendEnds: true },
+  ];
+  assert.equal(outlineEdges(footprint(L, [], 2)).length, 6);
+  const plain = roofPlan(box(), [], PPM, { kind: 'flat', overhang: 0 });
+  const covered = roofPlan(box(), [], PPM, { kind: 'flat', overhang: 0, cover: gallery });
+  const maxZ = (rp) => Math.max(...rp.rects.map((r) => r[3]));
+  assert.ok(maxZ(covered) - maxZ(plain) > 1.4, 'the roof reaches over the 1.5 m gallery');
+});
+
+test('IFC: columns, a gallery with railings, a parapet and wall finishes', () => {
+  const g = box();
+  const up = box('1');
+  const items0 = [{ id: 'c1', type: 'column', x: 60, y: 282, w: 6, d: 6, rot: 0 }, { id: 's', type: 'stairs', x: 300, y: 315, w: 20, d: 60, rot: 0 }];
+  const items1 = [...gallery, { id: 'c2', type: 'column', x: 60, y: 282, w: 6, d: 6, rot: 0, facade: 'metal-dark' }];
+  const levels = [{ id: 'a', name: 'Ground floor', walls: g.map((w, i) => (i === 0 ? { ...w, facade: 'brick' } : w)), openings: [], items: items0 }, { id: 'b', name: 'Floor 1', walls: up, openings: [], items: items1 }];
+  const rooms = levels.map((l) => { const r = computeRooms(l.walls, [], W, H, { minArea: 100 }); roomOutlines(r.labels, r.rooms, W, H, l.walls); return r; });
+  const settings = { wallHeight: 2.6, doorHeight: 2.1, sillHeight: 0.9, windowTop: 2.1, roof: 'flat', roofEdge: 'parapet', roofPitch: 10, roofOverhang: 0.4, facade: 'boards-light' };
+  const m = buildModel({ name: 'Gallery house', levels, rooms, settings, ppm: PPM, width: W, height: H });
+  const text = writeIfc(m);
+  const count = (t) => (text.match(new RegExp(`=${t}\\(`, 'g')) || []).length;
+  assert.equal(count('IFCCOLUMN'), 2);
+  assert.equal(count('IFCRAILING'), m.storeys[1].railings.length);
+  assert.ok(m.storeys[1].railings.length >= 2, 'front (split by the stairs) and ends');
+  assert.equal(m.storeys[0].railings.length, 0);
+  assert.ok(count('IFCWALL') >= 8 + 4, 'walls plus four parapets');
+  assert.match(text, /\.PARAPET\.\)/);
+  assert.match(text, /IFCMATERIAL\('Exterior wall, red brick'/);
+  assert.match(text, /IFCMATERIAL\('Exterior wall, light horizontal boards'/);
+  assert.match(text, /IFCMATERIAL\('Dark ribbed metal'/);
+  // The gallery is a slab at floor level: its top at the storey's floor.
+  const gal = m.storeys[1].items.find((it) => it.kind === 'landing');
+  assert.equal(gal.z0 + gal.h, 0);
+  assert.equal(gal.name, 'Balcony');
+  const col = m.storeys[1].items.find((it) => it.kind === 'column');
+  assert.equal(col.h, 2.6, 'top-floor columns reach the roof');
+  assert.equal(m.storeys[0].items.find((it) => it.kind === 'column').h, 2.85, 'lower columns go floor to floor');
+});

@@ -1,0 +1,1652 @@
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import PlanEditor from './components/PlanEditor.jsx';
+import Viewer3DView from './components/Viewer3DView.jsx';
+import * as engine from './lib/engine.js';
+import { pickPlanFile, pickProjectFile, planToCanvas, imageToCanvas, loadImageUrl, saveFile, savePdf, isElectron, writeProject, canQuickSave } from './lib/files.js';
+import { buildSheets, PAPERS, SCALES } from './lib/printplan.js';
+import { newId } from './detection/core.js';
+import { roomColor, fmtArea, len, drawingScale, resizeWall, openingSpan, placeOpening, sideName, classifyWalls, findGaps, closeGaps } from './lib/geometry.js';
+import { newLevel, levelName, floorAbove, storeyHeight } from './lib/levels.js';
+import { FURNITURE, FURNITURE_TYPES, rotateItem } from './lib/furniture.js';
+import { TEMPLATES, WALL_DEFAULTS, templatePage, buildTemplate } from './lib/templates.js';
+import { selKey, selSet, selectAll, moveParts, rotateParts, copyParts, pasteParts, deleteParts } from './lib/selection.js';
+import { roomParts } from './lib/roomtools.js';
+import { fitFloor, transformFloor, thenTransform, wallBox } from './lib/align.js';
+import { buildModel } from './lib/bim.js';
+import { writeIfc } from './lib/ifc.js';
+import { levelsToMetres, levelsFromMetres, roomsToMetres, roomsFromMetres } from './lib/projectfile.js';
+import { FLOOR_FINISHES, WALL_PAINTS, DEFAULT_WALL, floorFinish, FACADES, DEFAULT_FACADE, facadeFinish, FRAME_COLORS, ROOF_COLORS } from './lib/finishes.js';
+import { drawFinish } from './lib/textures.js';
+import { setUserModels, toBase64, fromBase64, modelHeight } from './lib/usermodels.js';
+import { readModel, dropModelsExcept } from './lib/usermodels3d.js';
+
+const DEFAULT_SETTINGS = { wallHeight: 2.6, doorHeight: 2.1, sillHeight: 0.9, windowTop: 2.1, floorStyle: 'rooms', showLabels: true, labelMode: 'all', labelMinArea: 0, roof: 'none', roofPitch: 30, roofOverhang: 0.4,
+  // Look of the 3D view, outside wall finish (walls can have their own), window/door frame colour, roof colour ('' = by kind) and edge.
+  look: 'simple', facade: DEFAULT_FACADE, frameColor: FRAME_COLORS[0].color, roofColor: '', roofEdge: 'none' };
+const TOOLS = [
+  { id: 'select', label: 'Select', key: 'V', icon: '➤', hint: 'Click to select; Shift+click adds more. Shift+drag a box to select everything in it. Double-click a room to select it with its walls and furniture. Drag a selection to move it. Drag empty space to pan, scroll to zoom.' },
+  { id: 'wall', label: 'Wall', key: 'W', icon: '▬', hint: 'Drag to draw a wall. It locks to horizontal or vertical and snaps to wall ends. Hold Shift for any angle. While dragging, type a length such as 4.2 and let go.',
+    drawHint: 'Drag to draw a wall. It snaps to the grid and to wall ends, and locks to horizontal or vertical. Hold Shift for any angle. While dragging, type a length such as 4.2 and let go.' },
+  { id: 'room', label: 'Room', key: 'R', icon: '▭', hint: 'Drag from one corner to the other to draw a room: four walls at once. While dragging, type the size such as 4x3 and let go. Sides that already have a wall are not doubled.' },
+  { id: 'door', label: 'Door', key: 'D', icon: '🚪', hint: 'Click on a wall to cut a door into it.' },
+  { id: 'window', label: 'Window', key: 'N', icon: '🪟', hint: 'Click on a wall to cut a window into it.' },
+  { id: 'furniture', label: 'Furniture', key: 'F', icon: '🛋', hint: 'Pick an item in the left panel, then click to place it. It snaps to the grid and flat against nearby walls (hold Shift to place freely). Select it to move, rotate or resize it.' },
+  { id: 'measure', label: 'Measure', key: 'M', icon: '📏', hint: 'Drag along something with a known length, such as a dimension line or a whole wall, then enter its real length to set the scale.',
+    drawHint: 'Drag to measure a distance.' },
+];
+const SNAP_STEPS = [[0, 'Off'], [0.05, '5 cm'], [0.1, '10 cm'], [0.25, '25 cm'], [0.5, '50 cm'], [1, '1 m']];
+const DEFAULT_PAGE = { w: 20, h: 15 };
+const PAGE_MIN = 3, PAGE_MAX = 200;
+const NO_ROOMS = { rooms: [], labels: null };
+const TEMPLATE_KEY = 'plan3d.templates';
+function loadUserTemplates() {
+  try { return JSON.parse(localStorage.getItem(TEMPLATE_KEY)) || []; } catch { return []; }
+}
+const storeUserTemplates = (list) => localStorage.setItem(TEMPLATE_KEY, JSON.stringify(list));
+
+export default function App() {
+  const [plan, setPlan] = useState(null);          // HTMLCanvasElement of the plan
+  const [planName, setPlanName] = useState('');
+  // The document is a list of floors (levels); undo and redo cover all of them.
+  // Room names and finishes (points on a floor; see roomInfoAll) are part of it too.
+  const [editState, dispatch] = useReducer(editReducer, { doc: { levels: [newLevel(levelName(0))], rooms: [] }, past: [], future: [] });
+  const levels = editState.doc.levels;
+  const [level, setLevel] = useState(0);
+  const li = Math.min(level, levels.length - 1);  // the floor being edited
+  const doc = levels[li];
+  const history = editState;
+  const [ppm, setPpm] = useState(50);
+  const [calibrated, setCalibrated] = useState(false);
+  const [detectInfo, setDetectInfo] = useState(null);
+  const [params, setParams] = useState({ threshold: null, minThickness: null });
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [roomsAll, setRoomsAll] = useState([]);           // per floor: { rooms, labels }
+  const roomsData = roomsAll[li] || NO_ROOMS;
+  const roomNameList = editState.doc.rooms || [];          // [{x, y, level, name?, floor?, wall?}]
+  const setRoomNameList = useCallback((rooms) => dispatch({ type: 'rooms', rooms, quiet: true }), []);
+  const editRooms = useCallback((fn) => dispatch({ type: 'rooms', rooms: fn }), []);
+  // Floors shown in 3D: null = follow the floor being edited (it and the floors below), or a list of floor ids.
+  const [shown3d, setShown3d] = useState(null);
+  const [view, setView] = useState('split');
+  const [tool, setTool] = useState('select');
+  const [selection, setSelection] = useState([]);     // [{kind, id}]
+  const one = selection.length === 1 ? selection[0] : null;
+  // The editor may hand over one item, a list, or null (nothing).
+  const selectSome = useCallback((s) => setSelection(!s ? [] : Array.isArray(s) ? s : [{ kind: s.kind, id: s.id }]), []);
+  const roomSel = useRef(null);   // the last room picked by double-click: { sel, clip, level }
+  const clipboard = useRef(null);
+  const cursorRef = useRef(null); // where the mouse is on the 2D plan (plan px), for pasting
+  const [openRoom, setOpenRoom] = useState(null); // room whose finishes are shown: { level, x, y }
+  const [planOpacity, setPlanOpacity] = useState(0.7);
+  const [showRooms, setShowRooms] = useState(true);
+  const [doorWidthM, setDoorWidthM] = useState(0.9);
+  const [windowWidthM, setWindowWidthM] = useState(1.2);
+  // New walls are exterior or interior; each type has its own thickness.
+  const [wallKind, setWallKind] = useState('exterior');
+  const [thickM, setThickM] = useState(WALL_DEFAULTS);
+  const wallThicknessM = thickM[wallKind];
+  const [itemType, setItemType] = useState('bed');
+  const [itemRot, setItemRot] = useState(0);
+  // Your own 3D models (GLB), kept in the project; itemModelId is the one being placed.
+  const [userModels, setUserModelsList] = useState([]);
+  const [itemModelId, setItemModelId] = useState(null);
+  const modelsRef = useRef(userModels);
+  const modelFileRef = useRef(null);
+  const updateModels = useCallback((list) => {
+    modelsRef.current = list;
+    setUserModels(list); // the plan, print, IFC and 3D code look models up here
+    setUserModelsList(list);
+  }, []);
+  const [busy, setBusy] = useState('');
+  const [toast, setToast] = useState('');
+  const [measure, setMeasure] = useState(null);    // { px }
+  const [fitKey, setFitKey] = useState(0);
+  const [dragOver, setDragOver] = useState(false);
+  // 'scan' = a loaded floor plan image; 'drawing' = a blank page drawn from scratch.
+  const [mode, setMode] = useState('scan');
+  const [page, setPage] = useState(null);          // drawing page size in metres { w, h }
+  const [snapM, setSnapM] = useState(0.1);
+  const [showGrid, setShowGrid] = useState(true);
+  const [showLengths, setShowLengths] = useState(false);
+  const [gapM, setGapM] = useState(0.3); // largest gap between walls that counts as a mistake
+  const gaps = useMemo(() => (plan ? findGaps(doc.walls, doc.openings, gapM * ppm) : []), [plan, doc.walls, doc.openings, gapM, ppm]);
+  const [askNewDrawing, setAskNewDrawing] = useState(false);
+  const drawing = mode === 'drawing';
+  const viewerRef = useRef(null);
+  const classifyNext = useRef(null); // floor whose walls get types once its rooms are known (after detection)
+  const [userTemplates, setUserTemplates] = useState(loadUserTemplates);
+  const [askTemplateName, setAskTemplateName] = useState(false);
+  const [askPrint, setAskPrint] = useState(false);
+  // The .plan3d file this project was opened from or last saved to: Ctrl+S writes straight to it.
+  const [projectPath, setProjectPath] = useState(null);
+  const saved = useRef({ doc: null, settings: null });
+  const [, setSavedTick] = useState(0); // re-render after a save, so the unsaved mark clears
+  const markSaved = useRef(false);
+
+  const notify = useCallback((msg) => {
+    setToast(msg);
+    clearTimeout(notify.t);
+    notify.t = setTimeout(() => setToast(''), 3500);
+  }, []);
+
+  // ------------------------------------------------------------ editing with undo
+  // items is optional: leave it out to keep the furniture as it is.
+  // rooms (optional): new room names and finishes, or a function of the old ones.
+  const commitTo = useCallback((level, walls, openings, items, rooms) => dispatch({ type: 'commit', level, doc: { walls, openings, ...(items ? { items } : {}) }, rooms }), []);
+  const commit = useCallback((walls, openings, items, rooms) => commitTo(li, walls, openings, items, rooms), [li, commitTo]);
+  const resetLevels = useCallback((lv) => { dispatch({ type: 'reset', levels: lv }); setLevel(0); }, []);
+  const resetDoc = useCallback((walls, openings, items = []) => resetLevels([newLevel(levelName(0), walls, openings, items)]), [resetLevels]);
+  const setLevels = useCallback((lv) => dispatch({ type: 'levels', levels: lv }), []);
+  const undo = useCallback(() => { dispatch({ type: 'undo' }); setSelection([]); }, []);
+  const redo = useCallback(() => { dispatch({ type: 'redo' }); setSelection([]); }, []);
+
+  // ------------------------------------------------------------ loading + detection
+  // fresh: a newly opened plan (starts a new project); otherwise only the ground floor's walls and openings are replaced.
+  const runDetect = useCallback(async (p = params, { keepScale = calibrated, fresh = false } = {}) => {
+    setBusy('Detecting walls, doors and windows…');
+    try {
+      const clean = Object.fromEntries(Object.entries(p).filter(([, v]) => v !== null && v !== undefined));
+      const r = await engine.detect(clean);
+      if (fresh) resetDoc(r.walls, r.openings);
+      else dispatch({ type: 'commit', level: 0, doc: { walls: r.walls, openings: r.openings } });
+      classifyNext.current = 0; // give the walls types once their rooms are known
+      setSelection([]);
+      setDetectInfo(r);
+      if (!keepScale) setPpm(r.pxPerMeter);
+      const s = keepScale ? ppm : r.pxPerMeter;
+      const m = (px, dflt) => Math.round((px / s) * 100) / 100 || dflt;
+      setThickM({ exterior: m(r.estimate.dominant, WALL_DEFAULTS.exterior), interior: m(r.estimate.thinnest, WALL_DEFAULTS.interior) });
+      notify(`Found ${r.walls.length} walls, ${r.openings.filter((o) => o.type === 'door').length} doors and ${r.openings.filter((o) => o.type === 'window').length} windows.`);
+    } catch (e) {
+      console.error(e);
+      notify('Detection failed: ' + e.message);
+    } finally {
+      setBusy('');
+    }
+  }, [params, calibrated, ppm, notify, resetDoc]);
+
+  const loadCanvas = useCallback(async (canvas, name, { detectNow = true } = {}) => {
+    setProjectPath(null);
+    setMode('scan');
+    setPage(null);
+    setShowLengths(false);
+    setPlan(canvas);
+    setPlanName(name);
+    setFitKey((k) => k + 1);
+    setRoomNameList([]);
+    const ctx = canvas.getContext('2d');
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    await engine.setImage(new Uint8ClampedArray(data), canvas.width, canvas.height);
+    if (detectNow) {
+      setCalibrated(false);
+      setParams({ threshold: null, minThickness: null });
+      await runDetect({}, { keepScale: false, fresh: true });
+    }
+  }, [runDetect]);
+
+  const openPlan = useCallback(async (file) => {
+    try {
+      const f = file || (await pickPlanFile());
+      if (!f) return;
+      setBusy('Reading plan…');
+      const canvas = await planToCanvas(f.name, f.bytes);
+      await loadCanvas(canvas, f.name);
+    } catch (e) {
+      console.error(e);
+      notify('Could not open that file: ' + e.message);
+      setBusy('');
+    }
+  }, [loadCanvas, notify]);
+
+  const openSample = useCallback(async () => {
+    setBusy('Loading sample…');
+    const img = await loadImageUrl('./sample-plan.jpg');
+    await loadCanvas(imageToCanvas(img, img.naturalWidth, img.naturalHeight), 'sample-plan.jpg');
+  }, [loadCanvas]);
+
+  // A blank page of pg.w × pg.h metres at a fixed, exact scale. Nothing to detect or calibrate.
+  // A template fills the page with a ready-made layout.
+  const startDrawing = useCallback((pg, name = 'New drawing', fixedPpm, template) => {
+    setProjectPath(null);
+    const s = fixedPpm || drawingScale(pg.w, pg.h);
+    const c = document.createElement('canvas');
+    c.width = Math.round(pg.w * s);
+    c.height = Math.round(pg.h * s);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    setMode('drawing');
+    setPage(pg);
+    setPpm(s);
+    setCalibrated(true);
+    setDetectInfo(null);
+    setShowLengths(true);
+    setPlan(c);
+    setPlanName(name);
+    setFitKey((k) => k + 1);
+    setThickM(WALL_DEFAULTS);
+    setWallKind('exterior');
+    if (template?.levels) {
+      // One of your own templates: a saved drawing.
+      resetLevels(template.levels.map((l) => newLevel(l.name, l.walls || [], l.openings || [], l.items || [])));
+      setRoomNameList(template.roomNames || []);
+      if (template.thickness) setThickM(template.thickness);
+      setTool('select');
+    } else if (template) {
+      const t = buildTemplate(template, s, WALL_DEFAULTS);
+      resetDoc(t.walls, t.openings, t.items);
+      setRoomNameList(t.roomNames);
+      setTool('select');
+    } else {
+      setRoomNameList([]);
+      resetDoc([], [], []);
+      setTool('wall');
+    }
+    setSelection([]);
+    setSettings((st) => (st.floorStyle === 'plan' ? { ...st, floorStyle: 'rooms' } : st));
+  }, [resetDoc, resetLevels]);
+
+  // ------------------------------------------------------------ rooms (recomputed after every edit, per floor)
+  const roomCache = useRef(new WeakMap()); // walls array → { openings, plan, ppm, r }
+  useEffect(() => {
+    if (!plan) return;
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const out = [];
+        for (const l of levels) {
+          const c = roomCache.current.get(l.walls);
+          if (c && c.openings === l.openings && c.plan === plan && c.ppm === ppm) { out.push(c.r); continue; }
+          const r = await engine.rooms(l.walls, l.openings, plan.width, plan.height, Math.round(ppm * ppm * 0.8));
+          if (cancelled) return;
+          roomCache.current.set(l.walls, { openings: l.openings, plan, ppm, r });
+          out.push(r);
+        }
+        if (cancelled) return;
+        setRoomsAll(out);
+        // After detection: mark walls exterior or interior from which side the outside is on.
+        const cl = classifyNext.current;
+        if (cl !== null && levels[cl] && out[cl]?.labels) {
+          classifyNext.current = null;
+          dispatch({ type: 'patch', level: cl, doc: { walls: classifyWalls(levels[cl].walls, out[cl].labels, plan.width, plan.height) } });
+        }
+      } catch (e) { console.error(e); }
+    }, 60);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [levels, plan, ppm]);
+
+  // Room names and finishes are stored as points; they belong to the room on their floor that contains the point.
+  const labelAt = (labels, x, y) => (labels && plan ? labels[Math.round(y) * plan.width + Math.round(x)] || 0 : 0);
+  const roomInfoAll = useMemo(() => levels.map((_, i) => {
+    const out = {};
+    const labels = roomsAll[i]?.labels;
+    if (!labels || !plan) return out;
+    for (const n of roomNameList) {
+      if ((n.level || 0) !== i) continue;
+      const id = labels[Math.round(n.y) * plan.width + Math.round(n.x)];
+      if (!id) continue;
+      const o = (out[id] ||= {});
+      for (const k of ['name', 'floor', 'wall']) if (n[k]) o[k] = n[k];
+    }
+    return out;
+  }), [levels, roomsAll, roomNameList, plan]);
+  const roomNamesAll = useMemo(() => roomInfoAll.map((m) => Object.fromEntries(Object.entries(m).filter(([, v]) => v.name).map(([id, v]) => [id, v.name]))), [roomInfoAll]);
+  const roomNames = roomNamesAll[li] || {};
+  const roomInfo = roomInfoAll[li] || {};
+
+  /** Change a room's name or finishes (patch: { name?, floor?, wall? }; '' clears). One entry per room is kept. */
+  const setRoomInfo = (room, patch, rooms = [room]) => {
+    const labels = roomsData.labels;
+    editRooms((list) => {
+      let out = list;
+      for (const rm of rooms) {
+        const mine = (n) => (n.level || 0) === li && labels[Math.round(n.y) * plan.width + Math.round(n.x)] === rm.id;
+        const merged = { ...Object.assign({}, ...out.filter(mine)), ...patch, x: rm.label[0], y: rm.label[1], level: li };
+        for (const k of ['name', 'floor', 'wall']) if (!merged[k]) delete merged[k];
+        out = out.filter((n) => !mine(n));
+        if (merged.name || merged.floor || merged.wall) out = [...out, merged];
+      }
+      return out;
+    });
+  };
+  const setRoomName = (room, name) => { if ((roomNames[room.id] || '') !== name) setRoomInfo(room, { name }); };
+
+  // ------------------------------------------------------------ floors
+  // A new floor straight above the one being edited, starting with its outer walls.
+  const addFloor = () => {
+    const at = li + 1;
+    const lv = floorAbove(doc, levelName(at), roomsData.labels, plan.width, plan.height);
+    // Floors above keep their place; ones still called by their default name are renumbered.
+    const above = levels.slice(at).map((l, k) => (l.name === levelName(at + k) ? { ...l, name: levelName(at + k + 1) } : l));
+    dispatch({ type: 'levels', levels: [...levels.slice(0, at), lv, ...above],
+      rooms: (list) => list.map((n) => ((n.level || 0) >= at ? { ...n, level: n.level + 1 } : n)) });
+    setLevel(at);
+    setShown3d(null);
+    setSelection([]);
+    notify(`${lv.name} added with the outer walls of ${doc.name}. Doors in them became windows.`);
+  };
+  const deleteFloor = () => {
+    if (levels.length < 2) return;
+    dispatch({ type: 'levels', levels: levels.filter((_, i) => i !== li),
+      rooms: (list) => list.filter((n) => (n.level || 0) !== li).map((n) => ((n.level || 0) > li ? { ...n, level: n.level - 1 } : n)) });
+    setLevel(Math.max(0, li - 1));
+    setShown3d(null);
+    setSelection([]);
+  };
+  const renameFloor = (name) => setLevels(levels.map((l, i) => (i === li ? { ...l, name } : l)));
+  const goFloor = (i) => { setLevel(i); setSelection([]); };
+
+  // ------------------------------------------------------------ a floor's own plan (an upper floor scanned on its own)
+  /** Detect walls on another plan image and put them on this floor, lined up with the floor below. */
+  const importFloorPlan = async () => {
+    const f = await pickPlanFile();
+    if (!f) return;
+    const at = li;
+    setBusy(`Detecting walls on the plan for ${doc.name}…`);
+    try {
+      const canvas = await planToCanvas(f.name, f.bytes);
+      const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+      await engine.setImage(new Uint8ClampedArray(data), canvas.width, canvas.height);
+      let r;
+      try { r = await engine.detect({}); } finally {
+        // Detection works on one image at a time: give it the main plan back.
+        if (!drawing) {
+          const d0 = plan.getContext('2d').getImageData(0, 0, plan.width, plan.height).data;
+          await engine.setImage(new Uint8ClampedArray(d0), plan.width, plan.height);
+        }
+      }
+      const ref = levels[at - 1] || (at === 0 ? null : levels[0]);
+      const t = fitFloor(r.walls, ref?.walls, r.pxPerMeter, ppm, [plan.width, plan.height]);
+      const placed = transformFloor({ walls: r.walls, openings: r.openings, items: [] }, t);
+      const underlay = { src: canvas.toDataURL('image/png'), name: f.name, s: t.s, dx: t.dx, dy: t.dy };
+      dispatch({ type: 'commit', level: at, doc: { walls: placed.walls, openings: placed.openings, underlay } });
+      classifyNext.current = at;
+      setSelection([]);
+      notify(t.fitted
+        ? `Found ${r.walls.length} walls on ${f.name}, lined up with the outer walls of ${ref.name}. Check the fit; the arrows under Floors move it.`
+        : `Found ${r.walls.length} walls on ${f.name}. ${ref ? `Its outline does not match ${ref.name}, so it` : 'It'} is placed at its own scale, centred. Line it up with the arrows and size buttons under Floors.`);
+    } catch (e) {
+      console.error(e);
+      notify('Could not read that plan: ' + e.message);
+    } finally { setBusy(''); }
+  };
+  /** Move or resize this floor's plan image together with everything drawn on it (and its room names). */
+  const adjustFloor = (u) => {
+    const r = transformFloor(doc, u);
+    const underlay = doc.underlay ? { ...doc.underlay, ...thenTransform(doc.underlay, u) } : undefined;
+    dispatch({ type: 'commit', level: li, doc: { ...r, ...(underlay ? { underlay } : {}) },
+      rooms: (list) => list.map((n) => ((n.level || 0) === li ? { ...n, x: u.s * n.x + u.dx, y: u.s * n.y + u.dy } : n)) });
+  };
+  const nudgeFloor = (mx, my) => adjustFloor({ s: 1, dx: mx * 0.05 * ppm, dy: my * 0.05 * ppm });
+  const scaleFloor = (k) => {
+    const b = wallBox(doc.walls) || [0, 0, plan.width, plan.height];
+    const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+    adjustFloor({ s: k, dx: cx * (1 - k), dy: cy * (1 - k) });
+  };
+  const refitFloor = () => {
+    const ref = levels[li - 1];
+    if (!ref) return;
+    const t = fitFloor(doc.walls, ref.walls, ppm, ppm);
+    if (!t.fitted) return notify(`The outline of ${doc.name} does not match ${ref.name} closely enough to fit it automatically.`);
+    adjustFloor(t);
+    notify(`${doc.name} lined up with the outer walls of ${ref.name}.`);
+  };
+  const removeUnderlay = () => dispatch({ type: 'commit', level: li, doc: { underlay: undefined } });
+
+  // Plan images of floors, decoded once.
+  const [underlayImgs, setUnderlayImgs] = useState({});
+  useEffect(() => {
+    for (const l of levels) {
+      const src = l.underlay?.src;
+      if (!src || underlayImgs[src]) continue;
+      const img = new Image();
+      img.onload = () => setUnderlayImgs((m) => ({ ...m, [src]: img }));
+      img.src = src;
+    }
+  }, [levels, underlayImgs]);
+  const underlay = doc.underlay && underlayImgs[doc.underlay.src] ? { img: underlayImgs[doc.underlay.src], ...doc.underlay } : null;
+
+  // ------------------------------------------------------------ 3D model
+  const model = useMemo(() => {
+    if (!plan) return null;
+    const H = storeyHeight(settings);
+    let shown = shown3d ? [...levels.keys()].filter((i) => shown3d.includes(levels[i].id)) : [...levels.keys()].slice(0, li + 1);
+    if (!shown.length) shown = [li];
+    return {
+      levels: shown.map((i) => ({
+        ...levels[i], rooms: roomsAll[i]?.rooms || [], labels: roomsAll[i]?.labels || null, roomNames: roomNamesAll[i] || {}, roomFinish: roomInfoAll[i] || {},
+        index: i, elevation: i * H, below: levels[i - 1] || null, top: i === levels.length - 1,
+      })),
+      // Room labels go on the floor being edited, or on the top floor shown when that one is hidden.
+      active: shown.includes(li) ? shown.indexOf(li) : shown.length - 1, width: plan.width, height: plan.height, ppm, image: plan, settings, refit: false,
+      shownKey: shown.map((i) => levels[i].id).join(','),
+      // The roof only goes on when every floor is shown, so a floor on its own can be seen into.
+      roof: settings.roof !== 'none' && shown.length === levels.length
+        ? { kind: settings.roof, pitch: settings.roofPitch, color: settings.roofColor || null, edge: settings.roofEdge,
+          // A parapet stands on the outer walls: no overhang.
+          overhang: settings.roof === 'flat' && settings.roofEdge === 'parapet' ? 0 : settings.roofOverhang } : null,
+    };
+  }, [levels, li, shown3d, roomsAll, roomNamesAll, roomInfoAll, plan, ppm, settings, userModels]);
+  const shownIds = model ? model.shownKey.split(',') : [];
+  /** Turn one floor on or off in 3D (at least one stays on). */
+  const toggle3d = (id) => {
+    const next = shownIds.includes(id) ? shownIds.filter((x) => x !== id) : [...shownIds, id];
+    if (next.length) setShown3d(next);
+  };
+  const lastFit = useRef({ plan: null, ppm: 0 });
+  const model3d = useMemo(() => {
+    if (!model) return null;
+    // Frame the model again for a new plan or scale, or when other floors are shown or hidden.
+    const refit = lastFit.current.plan !== plan || Math.abs(lastFit.current.ppm - ppm) > 1e-6 || lastFit.current.shown !== model.shownKey;
+    lastFit.current = { plan, ppm, shown: model.shownKey };
+    return { ...model, refit };
+  }, [model, plan, ppm]);
+
+  // ------------------------------------------------------------ project files & export
+  const baseName = (planName || 'floorplan').replace(/\.[^.]+$/, '');
+
+  // underlay: a floor's own plan image (an upper floor scanned separately), kept in the project but not in templates.
+  const plainLevels = (withImages = true) => levels.map(({ name, walls, openings, items, underlay }) => ({ name, walls, openings, items, ...(withImages && underlay ? { underlay } : {}) }));
+
+  /** Save the project: to the same file as before (quick save), or, the first time or with asNew, where the user chooses. */
+  const saveProject = useCallback(async (asNew = false) => {
+    if (!plan) return;
+    const data = JSON.stringify({
+      // Version 3: walls, openings, furniture and room points in metres (ppm still maps the plan image).
+      app: 'plan3d', version: 3, units: 'm', name: planName, mode,
+      ...(drawing ? { page } : { image: plan.toDataURL('image/png') }),
+      levels: levelsToMetres(plainLevels(), ppm), ppm, calibrated, settings, roomNames: roomsToMetres(roomNameList, ppm), thickness: thickM,
+      // Your own 3D models, each with its GLB file (base64).
+      ...(userModels.length ? { models: userModels } : {}),
+    });
+    const doc = editState.doc;
+    if (projectPath && !asNew && canQuickSave) {
+      try {
+        await writeProject(projectPath, data);
+        saved.current = { doc, settings, models: modelsRef.current };
+        setSavedTick((t) => t + 1);
+        notify(`Saved to ${fileName(projectPath)}.`);
+        return true;
+      } catch (e) {
+        notify(`Could not save to ${fileName(projectPath)}: ${e.message}. Choose where to save it.`);
+      }
+    }
+    const p = await saveFile(projectPath ? fileName(projectPath) : `${baseName}.plan3d`, [{ name: 'Plan3D project', extensions: ['plan3d'] }], data);
+    if (!p) return false;
+    saved.current = { doc, settings, models: modelsRef.current };
+    setSavedTick((t) => t + 1);
+    if (canQuickSave && /\.plan3d$/i.test(p)) {
+      setProjectPath(p);
+      notify(`Saved to ${fileName(p)}. Ctrl+S now saves to this file.`);
+    } else notify('Project saved.');
+    return true;
+  }, [plan, planName, mode, drawing, page, levels, ppm, calibrated, settings, roomNameList, thickM, baseName, notify, projectPath, editState.doc, userModels]);
+  const unsaved = !!plan && (saved.current.doc !== editState.doc || saved.current.settings !== settings || (saved.current.models !== undefined && saved.current.models !== userModels));
+  // After opening a project, what was opened counts as saved (once its state has settled).
+  useEffect(() => {
+    if (markSaved.current) { markSaved.current = false; saved.current = { doc: editState.doc, settings, models: modelsRef.current }; }
+  }, [editState.doc, settings]);
+  useEffect(() => {
+    const name = projectPath ? fileName(projectPath) : planName;
+    document.title = plan ? `${unsaved ? '• ' : ''}${name || 'Untitled'} – Plan3D` : 'Plan3D';
+  }, [plan, projectPath, planName, unsaved]);
+  // Tell the desktop app, so closing the window can offer to save.
+  useEffect(() => { window.plan3d?.setUnsaved?.(unsaved); }, [unsaved]);
+  // Leave the field being typed in first (a room name or size is kept when it loses focus), then save what that gives.
+  const saveRef = useRef(saveProject);
+  saveRef.current = saveProject;
+  const saveSoon = useCallback((asNew = false) => new Promise((resolve) => {
+    const el = document.activeElement;
+    if (el && el !== document.body && el.blur) el.blur();
+    setTimeout(() => Promise.resolve(saveRef.current(asNew)).then(resolve, () => resolve(false)), 30);
+  }), []);
+
+  // Your own templates: the current drawing, kept in this app's local storage.
+  const saveAsTemplate = (name) => {
+    const t = { id: newId('t'), name, desc: `Your template · ${page.w} × ${page.h} m page · ${levels.length} floor${levels.length > 1 ? 's' : ''}`,
+      page, ppm, levels: plainLevels(false), roomNames: roomNameList, thickness: thickM };
+    const list = [...userTemplates.filter((x) => x.name !== name), t];
+    try {
+      storeUserTemplates(list);
+      setUserTemplates(list);
+      notify(`Saved “${name}” as a template. Find it under New.`);
+    } catch (e) { notify('Could not save the template: ' + e.message); }
+  };
+  const deleteTemplate = (id) => {
+    const list = userTemplates.filter((x) => x.id !== id);
+    storeUserTemplates(list);
+    setUserTemplates(list);
+  };
+
+  const openProject = useCallback(async () => {
+    try {
+      const picked = await pickProjectFile();
+      if (!picked) return;
+      const p = JSON.parse(picked.text);
+      if (p.app !== 'plan3d') throw new Error('Not a Plan3D project file');
+      setBusy('Opening project…');
+      if (p.mode === 'drawing') {
+        if (!(p.page?.w > 0 && p.page?.h > 0)) throw new Error('Drawing has no page size');
+        startDrawing(p.page, p.name || 'drawing', p.ppm);
+        setTool('select');
+      } else {
+        const img = await loadImageUrl(p.image);
+        await loadCanvas(imageToCanvas(img, img.naturalWidth, img.naturalHeight, { upscale: false }), p.name || 'project', { detectNow: false });
+      }
+      // Version 1 projects have a single floor at the top level.
+      if (p.units === 'm' && !(p.ppm > 0)) throw new Error('The project has no scale');
+      const metric = p.units === 'm';
+      const lv0 = p.levels?.length ? p.levels : [{ name: levelName(0), walls: p.walls, openings: p.openings, items: p.items }];
+      const lv = metric ? levelsFromMetres(lv0, p.ppm) : lv0;
+      // Your own 3D models: read them before the floors, so the 3D view has them.
+      const models = [], failed = [];
+      for (const m of p.models || []) {
+        try { await readModel(m.id, fromBase64(m.data), m.units); models.push(m); } catch (e) { failed.push(m.name || m.id); }
+      }
+      dropModelsExcept(models.map((m) => m.id));
+      updateModels(models);
+      if (failed.length) setTimeout(() => notify(`Could not read ${failed.length === 1 ? 'the 3D model' : 'these 3D models'} ${failed.join(', ')}; ${failed.length === 1 ? 'it shows' : 'they show'} as a grey box.`), 0);
+      resetLevels(lv.map((l, i) => ({ ...newLevel(l.name || levelName(i), l.walls || [], l.openings || [], l.items || []), ...(l.underlay?.src ? { underlay: l.underlay } : {}) })));
+      if (p.thickness?.exterior > 0 && p.thickness?.interior > 0) setThickM(p.thickness);
+      setPpm(p.ppm);
+      setCalibrated(!!p.calibrated);
+      setSettings({ ...DEFAULT_SETTINGS, ...p.settings });
+      setRoomNameList(metric ? roomsFromMetres(p.roomNames || [], p.ppm) : p.roomNames || []);
+      setSelection([]);
+      setProjectPath(picked.path);
+      markSaved.current = true;
+      setBusy('');
+    } catch (e) {
+      setBusy('');
+      notify('Could not open project: ' + e.message);
+    }
+  }, [loadCanvas, startDrawing, notify, resetLevels, updateModels]);
+
+  /** Add one of your own 3D models (a .glb, or a .gltf with everything in it) to the project, ready to place. */
+  const importModelFile = useCallback(async (file) => {
+    if (!file) return;
+    if (!/\.(glb|gltf)$/i.test(file.name)) return notify('Choose a .glb or .gltf file.');
+    if (file.size > 80e6) return notify(`${file.name} is ${Math.round(file.size / 1e6)} MB; models up to 80 MB can be added. Reduce it first (in Blender: Decimate, or export with compression).`);
+    setBusy('Reading 3D model…');
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const id = newId('m');
+      const info = await readModel(id, bytes);
+      const entry = { id, name: file.name.replace(/\.(glb|gltf)$/i, ''), ...info, data: toBase64(bytes) };
+      updateModels([...modelsRef.current, entry]);
+      setItemType('model');
+      setItemModelId(id);
+      const f = (v) => (v >= 10 ? v.toFixed(1) : v.toFixed(2));
+      notify(`Added “${entry.name}”: ${f(info.w)} × ${f(info.d)} m, ${f(info.h)} m tall`
+        + (info.units !== 1 ? ` (it looked as if it was drawn in ${info.units === 0.01 ? 'centimetres' : 'millimetres'})` : '')
+        + '. Click on the plan to place it. If the size is wrong, select it and set its size.');
+    } catch (e) {
+      console.error(e);
+      notify(`Could not read ${file.name}: ${e.message}.`);
+    } finally { setBusy(''); }
+  }, [notify, updateModels]);
+
+  /** Take a model out of the project (only when nothing uses it). */
+  const removeModel = (id) => {
+    const used = levels.reduce((n, l) => n + l.items.filter((it) => it.type === 'model' && it.model === id).length, 0);
+    if (used) return notify(`This model is placed ${used} ${used === 1 ? 'time' : 'times'}. Delete ${used === 1 ? 'it' : 'those'} from the plan first.`);
+    const list = modelsRef.current.filter((m) => m.id !== id);
+    updateModels(list);
+    dropModelsExcept(list.map((m) => m.id));
+    if (itemModelId === id) { setItemModelId(null); setItemType('bed'); }
+  };
+
+  const exportGLB = useCallback(async () => {
+    if (!plan || !viewerRef.current) return;
+    setBusy('Exporting 3D model…');
+    try {
+      const glb = await viewerRef.current.exportGLB();
+      const p = await saveFile(`${baseName}.glb`, [{ name: 'glTF binary', extensions: ['glb'] }], glb);
+      if (p) notify('3D model exported. Open it in Blender, SketchUp, Windows 3D Viewer and similar apps.');
+    } catch (e) { notify('Export failed: ' + e.message); }
+    finally { setBusy(''); }
+  }, [plan, baseName, notify]);
+
+  /** Export the building model as IFC (for Revit, ArchiCAD and other BIM software). */
+  const exportIFC = useCallback(async () => {
+    if (!plan) return;
+    if (roomsAll.length < levels.length) return notify('Still working out the rooms; try again in a moment.');
+    setBusy('Exporting BIM model (IFC)…');
+    await new Promise((r) => setTimeout(r, 30)); // let the busy note show
+    try {
+      const model = buildModel({ name: baseName, levels, rooms: roomsAll, roomInfo: roomInfoAll, settings, ppm, width: plan.width, height: plan.height });
+      const text = writeIfc(model, { fileName: `${baseName}.ifc`, projectKey: baseName });
+      setBusy('');
+      const p = await saveFile(`${baseName}.ifc`, [{ name: 'IFC (BIM model)', extensions: ['ifc'] }], text);
+      const counts = model.storeys.reduce((c, s) => ({ walls: c.walls + s.walls.length, rooms: c.rooms + s.spaces.length }), { walls: 0, rooms: 0 });
+      if (p) notify(`BIM model exported: ${model.storeys.length} ${model.storeys.length === 1 ? 'floor' : 'floors'}, ${counts.walls} walls, ${counts.rooms} rooms. Open it in Revit, ArchiCAD, BricsCAD or an IFC viewer.`
+        + (calibrated ? '' : ' The scale has not been measured, so its sizes are estimates: use Measure to set it.'));
+    } catch (e) {
+      console.error(e);
+      notify('IFC export failed: ' + e.message);
+    } finally { setBusy(''); }
+  }, [plan, levels, roomsAll, roomInfoAll, settings, ppm, baseName, calibrated, notify]);
+
+  const exportPNG = useCallback(async () => {
+    if (!plan || !viewerRef.current) return;
+    setBusy('Rendering image…');
+    let png;
+    try { png = await viewerRef.current.renderImage(2560); } finally { setBusy(''); }
+    const p = await saveFile(`${baseName}-3d.png`, [{ name: 'PNG image', extensions: ['png'] }], png);
+    if (p) notify(`Image saved (2560 px wide).${settings.look === 'realistic' ? '' : ' For sky, grass and soft shading, set Look to Realistic under 3D model.'}`);
+  }, [plan, baseName, notify, settings.look]);
+
+  // ------------------------------------------------------------ selection edits
+  const selWall = one?.kind === 'wall' ? doc.walls.find((w) => w.id === one.id) : null;
+  const selOpening = one?.kind === 'opening' ? doc.openings.find((o) => o.id === one.id) : null;
+  const selItem = one?.kind === 'item' ? doc.items.find((x) => x.id === one.id) : null;
+  const selModel = selItem?.type === 'model' ? userModels.find((m) => m.id === selItem.model) || null : null;
+
+  const deleteSelection = useCallback((fill = false) => {
+    if (!selection.length) return;
+    if (selection.length > 1) {
+      const r = deleteParts(doc, selection);
+      commit(r.walls, r.openings, r.items);
+    } else if (one.kind === 'item') commit(doc.walls, doc.openings, doc.items.filter((x) => x.id !== one.id));
+    else if (one.kind === 'wall') commit(doc.walls.filter((w) => w.id !== one.id), doc.openings);
+    else {
+      const o = doc.openings.find((x) => x.id === one.id);
+      const walls = fill && o ? [...doc.walls, { id: newId('w'), x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, thickness: o.thickness }] : doc.walls;
+      commit(walls, doc.openings.filter((x) => x.id !== one.id));
+    }
+    setSelection([]);
+  }, [selection, one, doc, commit]);
+
+  // ------------------------------------------------------------ several things at once: move, copy, paste
+  /** Room names and finishes of the rooms whose walls are all in the selection: they move and copy with it. */
+  const carriedRooms = (sel) => {
+    const labels = roomsData.labels;
+    if (!labels) return [];
+    const keys = selSet(sel);
+    return roomNameList.filter((n) => {
+      if ((n.level || 0) !== li) return false;
+      const id = labelAt(labels, n.x, n.y);
+      if (!id) return false;
+      const ws = roomParts(id, labels, plan.width, plan.height, ppm, doc.walls, doc.openings).sel.filter((s) => s.kind === 'wall');
+      return ws.length >= 3 && ws.every((s) => keys.has(selKey(s)));
+    });
+  };
+  const moveSel = (sel, dx, dy) => {
+    if (!sel.length || (!dx && !dy)) return;
+    const r = moveParts(doc, sel, dx, dy);
+    const carried = new Set(carriedRooms(sel));
+    commit(r.walls, r.openings, r.items, carried.size ? (list) => list.map((n) => (carried.has(n) ? { ...n, x: n.x + dx, y: n.y + dy } : n)) : undefined);
+    setSelection(r.sel);
+  };
+  const rotateSel = () => {
+    const r = rotateParts(doc, selection, drawing ? snapM * ppm : 1);
+    if (!r) return;
+    const carried = new Set(carriedRooms(selection));
+    commit(r.walls, r.openings, r.items, carried.size ? (list) => list.map((n) => { if (!carried.has(n)) return n; const [x, y] = r.rotate(n.x, n.y); return { ...n, x, y }; }) : undefined);
+  };
+  /** Copy what is selected; a room picked by double-click is copied with its walls cut back to the room. */
+  const makeClip = () => {
+    const rs = roomSel.current;
+    const clip = copyParts(doc, selection, rs && rs.sel === selection && rs.level === li ? rs.clip : null);
+    if (clip) clip.rooms = carriedRooms(selection).map(({ level, ...n }) => n);
+    return clip;
+  };
+  const copySel = (cut = false) => {
+    const clip = makeClip();
+    if (!clip) { if (selection.length) notify('Doors and windows are copied together with their walls.'); return; }
+    clipboard.current = clip;
+    if (cut) deleteSelection();
+    else notify(`Copied ${describeSel(selection)}. Ctrl+V pastes it where the mouse is.`);
+  };
+  /** Paste onto a floor. at: 'mouse' (centred on the mouse, or 1 m off), 'offset' (1 m off), 'place' (where it was). */
+  const pasteClip = (clip, level, at) => {
+    if (!clip) return null;
+    const target = levels[level];
+    const g = drawing ? snapM * ppm : 1;
+    const snap = (v) => (g ? Math.round(v / g) * g : v);
+    let dx = 0, dy = 0;
+    const cur = cursorRef.current;
+    if (at === 'mouse' && cur && view !== '3d') { dx = snap(cur[0] - clip.cx); dy = snap(cur[1] - clip.cy); }
+    else if (at !== 'place') { dx = snap(ppm); dy = snap(ppm); }
+    const r = pasteParts(target, clip, dx, dy);
+    if (!r.sel.length) { notify(`Nothing to paste: it is all already on ${target.name}.`); return null; }
+    const names = (clip.rooms || []).map((n) => ({ ...n, x: n.x + dx, y: n.y + dy, level }));
+    commitTo(level, r.walls, r.openings, r.items, names.length ? (list) => [...list, ...names] : undefined);
+    if (level !== li) setLevel(level);
+    setSelection(r.sel);
+    return r;
+  };
+  const copyToFloor = (level) => {
+    const clip = makeClip();
+    if (!clip) return notify('Doors and windows are copied together with their walls.');
+    if (pasteClip(clip, level, 'place')) notify(`Copied to ${levels[level].name}, in the same place.`);
+  };
+  const pickRoom = (id) => {
+    const r = roomParts(id, roomsData.labels, plan.width, plan.height, ppm, doc.walls, doc.openings, doc.items);
+    roomSel.current = { sel: r.sel, clip: r.clip, level: li };
+    setSelection(r.sel);
+    const rm = roomsData.rooms.find((x) => x.id === id);
+    if (rm) setOpenRoom({ level: li, x: rm.label[0], y: rm.label[1] });
+  };
+  const openRoomId = openRoom && openRoom.level === li ? labelAt(roomsData.labels, openRoom.x, openRoom.y) : 0;
+
+  const updateWall = (patch) => commit(doc.walls.map((w) => (w.id === selWall.id ? { ...w, ...patch } : w)), doc.openings);
+  const updateOpening = (patch) => commit(doc.walls, doc.openings.map((o) => (o.id === selOpening.id ? { ...o, ...patch } : o)));
+  const updateItem = (fn) => commit(doc.walls, doc.openings, doc.items.map((x) => (x.id === selItem.id ? fn(x) : x)));
+  // Outside finish of the selected walls (all of them when several are selected); '' = the building's finish.
+  const selWalls = selection.filter((s) => s.kind === 'wall').map((s) => doc.walls.find((w) => w.id === s.id)).filter(Boolean);
+  const setWallsFacade = (id) => {
+    const ids = new Set(selWalls.map((w) => w.id));
+    commit(doc.walls.map((w) => { if (!ids.has(w.id)) return w; const { facade, ...rest } = w; return id ? { ...rest, facade: id } : rest; }), doc.openings);
+  };
+  // Changing a wall's type also gives it that type's thickness.
+  const setSelWallKind = (kind) => updateWall({ kind, thickness: Math.max(1, thickM[kind] * ppm) });
+
+  // Which end of the selected wall moves when its length is typed in (1 = start, 2 = end).
+  const [growEnd, setGrowEnd] = useState(2);
+  const setWallLength = (m) => {
+    const r = resizeWall(doc.walls, doc.openings, selWall.id, m * ppm, growEnd);
+    if (r) commit(r.walls, r.openings);
+    else notify('That length does not fit: another wall would shrink to nothing.');
+  };
+  const span = selOpening ? openingSpan(doc.walls, doc.openings, selOpening.id) : null;
+  const placeSel = (offsetPx, widthPx) => {
+    const r = placeOpening(doc.walls, doc.openings, selOpening.id, offsetPx, widthPx);
+    if (r) commit(r.walls, r.openings);
+    else notify(`That does not fit. This stretch of wall is ${(span.total / ppm).toFixed(2)} m long.`);
+  };
+  const setOpeningWidth = (m) => {
+    const w = m * ppm;
+    const off = Math.max(0, Math.min(span.total - w, span.offset + (span.width - w) / 2)); // keep it centred
+    placeSel(off, w);
+  };
+
+  // ------------------------------------------------------------ keyboard + menu
+  useEffect(() => {
+    const onKey = (e) => {
+      if (document.pointerLockElement) return;
+      const mod = e.ctrlKey || e.metaKey;
+      // Save, open and new work everywhere, also while a field in the side panels has the focus.
+      if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveSoon(true); return; }
+      if (mod && !e.shiftKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 's') { e.preventDefault(); saveSoon(); return; }
+        if (k === 'o') { e.preventDefault(); openPlan(); return; }
+        if (k === 'n') { e.preventDefault(); setAskNewDrawing(true); return; }
+      }
+      // Everything else is left to text fields, sliders and lists (typing, Ctrl+Z / Ctrl+C in a name, arrow keys…).
+      if (e.target.closest('input, select, textarea')) return;
+      if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+      if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+      if (mod && plan && view !== '3d') {
+        const k = e.key.toLowerCase();
+        if (k === 'a') { e.preventDefault(); setSelection(selectAll(doc)); return; }
+        if (k === 'c' && selection.length) { e.preventDefault(); copySel(); return; }
+        if (k === 'x' && selection.length) { e.preventDefault(); copySel(true); return; }
+        if (k === 'v' && clipboard.current) { e.preventDefault(); pasteClip(clipboard.current, li, e.shiftKey ? 'place' : 'mouse'); return; }
+        if (k === 'd' && selection.length) { e.preventDefault(); const c = makeClip(); if (c) pasteClip(c, li, 'offset'); return; }
+      }
+      if (mod) return;
+      if (e.key.startsWith('Arrow') && selection.length && view !== '3d') {
+        // Nudge: one grid step (5 cm on scans), ten with Shift.
+        e.preventDefault();
+        const step = (drawing && snapM ? snapM : 0.05) * ppm * (e.shiftKey ? 10 : 1);
+        const [dx, dy] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+        moveSel(selection, Math.round(dx * step * 10) / 10, Math.round(dy * step * 10) / 10);
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') { deleteSelection(one?.kind === 'opening'); return; }
+      if (e.key === 'Escape') { setSelection([]); setTool('select'); return; }
+      const t = TOOLS.find((x) => x.key.toLowerCase() === e.key.toLowerCase());
+      if (t && plan) setTool(t.id);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }); // re-bound every render: the handlers read the current selection, floor and clipboard
+
+  useEffect(() => {
+    if (!window.plan3d) return;
+    return window.plan3d.onMenu((ch) => {
+      if (ch === 'new-drawing') setAskNewDrawing(true);
+      if (ch === 'open') openPlan();
+      if (ch === 'open-project') openProject();
+      if (ch === 'save-project') saveSoon();
+      if (ch === 'save-project-as') saveSoon(true);
+      // Closing with unsaved changes and the user chose Save: close once it is saved (not if the save was cancelled).
+      if (ch === 'save-and-close') saveSoon().then((ok) => { if (ok) window.plan3d.closeNow(); });
+      if (ch === 'export-glb') exportGLB();
+      if (ch === 'export-ifc') exportIFC();
+      if (ch === 'export-png') exportPNG();
+      if (ch === 'export-pdf' && plan) setAskPrint(true);
+    });
+  }, [openPlan, openProject, saveProject, exportGLB, exportIFC, exportPNG, plan]);
+
+  // Drag and drop a plan file anywhere.
+  const onDrop = async (e) => {
+    e.preventDefault();
+    setDragOver(false);
+    const f = e.dataTransfer.files[0];
+    if (!f) return;
+    if (/\.plan3d$/i.test(f.name)) return notify('Use “Open project” for .plan3d files.');
+    openPlan({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
+  };
+
+  const totalArea = roomsData.rooms.reduce((s, r) => s + r.areaPx, 0);
+  const toolInfo = TOOLS.find((t) => t.id === tool);
+  const set = (k) => (e) => setSettings((s) => ({ ...s, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.type === 'range' || e.target.type === 'number' ? parseFloat(e.target.value) : e.target.value }));
+
+  return (
+    <div className="app" onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)} onDrop={onDrop}>
+      <header className="toolbar">
+        <div className="brand"><span className="logo">◧</span> Plan3D</div>
+        <div className="group">
+          <button onClick={() => setAskNewDrawing(true)} title="New drawing: draw a floor plan from scratch (Ctrl+N)">New</button>
+          <button onClick={() => openPlan()} title="Open floor plan (Ctrl+O)">Open plan</button>
+          <button onClick={openProject}>Open project</button>
+          <button onClick={() => saveSoon()} disabled={!plan}
+            title={projectPath ? `Save to ${fileName(projectPath)} (Ctrl+S). Ctrl+Shift+S saves a copy elsewhere.` : 'Save project (Ctrl+S)'}>Save{unsaved ? ' •' : ''}</button>
+        </div>
+        <div className="group tools">
+          {TOOLS.map((t) => (
+            <button key={t.id} className={tool === t.id ? 'active' : ''} disabled={!plan} onClick={() => setTool(t.id)} title={`${t.label} (${t.key})`}>
+              <span className="ic">{t.icon}</span><span className="lbl">{t.label}</span>
+            </button>
+          ))}
+        </div>
+        <div className="group">
+          <button onClick={undo} disabled={!history.past.length} title="Undo (Ctrl+Z)">↶</button>
+          <button onClick={redo} disabled={!history.future.length} title="Redo (Ctrl+Y)">↷</button>
+        </div>
+        <div className="group seg">
+          {['2d', 'split', '3d'].map((v) => (
+            <button key={v} className={view === v ? 'active' : ''} onClick={() => setView(v)}>{v === 'split' ? '2D | 3D' : v.toUpperCase()}</button>
+          ))}
+        </div>
+        <div className="spacer" />
+        <div className="group">
+          <button onClick={() => setAskPrint(true)} disabled={!plan} title="Print the 2D plan to scale, or save it as PDF (Ctrl+Shift+P)" aria-label="Print plan or save as PDF">🖨</button>
+          <button onClick={exportPNG} disabled={!plan} title="Render the 3D view as a large image (PNG, 2560 px)">📷</button>
+          <button onClick={exportIFC} disabled={!plan} title="Export a BIM model (IFC) with walls, doors, windows, rooms, floors and roof, for Revit, ArchiCAD, BricsCAD and IFC viewers (Ctrl+Shift+E)">⬇ IFC</button>
+          <button className="primary" onClick={exportGLB} disabled={!plan} title="Export the 3D model as GLB, for Blender, SketchUp and others">⬇ Export 3D</button>
+        </div>
+      </header>
+
+      <div className="body">
+        <aside className="sidebar left">
+          {plan ? (
+            <>
+              {drawing && (
+                <Section title="Drawing">
+                  <div className="row"><span>Page</span><b>{page.w} × {page.h} m</b></div>
+                  <label className="field"><span>Snap to grid</span>
+                    <select value={snapM} onChange={(e) => setSnapM(parseFloat(e.target.value))}>
+                      {SNAP_STEPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                    </select>
+                  </label>
+                  <p className="muted small">Sizes are exact: everything is drawn in metres. Wall ends always snap to other wall ends.</p>
+                  <button className="wide" onClick={() => setAskTemplateName(true)} title="Keep this drawing, all floors included, as a starting point under New">☆ Save as template…</button>
+                </Section>
+              )}
+              {!drawing && (<>
+              <Section title="Detection">
+                <p className="muted small">{planName} · {plan.width}×{plan.height}px</p>
+                <Slider label="Ink darkness" value={params.threshold ?? detectInfo?.threshold ?? 128} min={40} max={240} step={1}
+                  auto={params.threshold === null} onChange={(v) => setParams((p) => ({ ...p, threshold: v }))} onAuto={() => setParams((p) => ({ ...p, threshold: null }))}
+                  fmt={(v) => v} help="Pixels darker than this count as ink. Raise it for faint scans." />
+                <Slider label="Min. wall thickness" value={params.minThickness ?? detectInfo?.minThickness ?? 4} min={2} max={40} step={1}
+                  auto={params.minThickness === null} onChange={(v) => setParams((p) => ({ ...p, minThickness: v }))} onAuto={() => setParams((p) => ({ ...p, minThickness: null }))}
+                  fmt={(v) => `${v}px`} help="Strokes thinner than this are ignored (text, furniture, dimensions)." />
+                <button className="wide" onClick={() => runDetect(params)} disabled={!!busy}>↻ Detect again</button>
+                <p className="muted small">Detecting again replaces the walls, doors and windows of the ground floor (Ctrl+Z brings them back). Furniture and other floors stay.</p>
+                <button className="wide" disabled={!roomsData.labels || !doc.walls.length}
+                  onClick={() => { commit(classifyWalls(doc.walls, roomsData.labels, plan.width, plan.height, true), doc.openings); notify('Walls marked exterior or interior by which side the outside is on.'); }}
+                  title="Walls with the outside on one side become exterior, walls between rooms interior. Thicknesses stay as they are.">Find wall types again</button>
+              </Section>
+
+              <Section title="Scale">
+                <div className="row"><span>1 m =</span><b>{ppm.toFixed(1)} px</b>
+                  <span className={`badge ${calibrated ? 'ok' : 'warn'}`}>{calibrated ? 'calibrated' : 'estimated'}</span></div>
+                {!calibrated && <p className="muted small">Sizes are a guess. Use <b>Measure</b> on a dimension line or a wall of known length to set the real scale.</p>}
+                <button className="wide" onClick={() => setTool('measure')}>📏 Set scale</button>
+              </Section>
+              </>)}
+
+              <Section title={gaps.length ? `Gaps in walls (${gaps.length})` : 'Gaps in walls'}>
+                {gaps.length ? (<>
+                  <p className="muted small">{gaps.length === 1 ? 'One wall stops' : `${gaps.length} walls stop`} just short of another (red rings). A room with a gap does not close, so it gets no floor colour or area.</p>
+                  <button className="wide primary" onClick={() => { commit(closeGaps(doc.walls, gaps), doc.openings); notify(gaps.length === 1 ? 'Gap closed.' : `${gaps.length} gaps closed.`); }}
+                    title="Extend the walls until they meet (or bridge the gap with a short wall). Ctrl+Z undoes it.">Close {gaps.length === 1 ? 'the gap' : `all ${gaps.length} gaps`}</button>
+                </>) : <p className="muted small">No gaps found{levels.length > 1 ? ' on this floor' : ''}.</p>}
+                <NumField label="Largest gap to look for (m)" value={gapM} step={0.05} min={0.02} onCommit={(v) => setGapM(Math.min(v, 2))} />
+              </Section>
+
+              <Section title={`Floors (${levels.length})`}>
+                <label className="field"><span>Name of this floor</span>
+                  <input type="text" key={doc.id} defaultValue={doc.name} onBlur={(e) => e.target.value.trim() && e.target.value.trim() !== doc.name && renameFloor(e.target.value.trim())}
+                    onKeyDown={(e) => e.key === 'Enter' && e.target.blur()} />
+                </label>
+                <button className="wide" onClick={addFloor} title="New floor straight above this one, starting with its outer walls">＋ Add floor above</button>
+                {li > 0 && (
+                  <button className="wide" onClick={importFloorPlan} disabled={!!busy}
+                    title={`Detect the walls, doors and windows on a separate plan of ${doc.name} and line them up with the floor below. Replaces what is drawn on ${doc.name}.`}>
+                    📄 Plan for {doc.name} from a file…</button>
+                )}
+                {doc.underlay && (
+                  <div className="floor-fit">
+                    <p className="muted small">{doc.name} uses its own plan ({doc.underlay.name}). If it does not sit on the floor below, move or resize it here; walls, doors, furniture and room names move with it.</p>
+                    <div className="fit-row">
+                      <div className="pad4">
+                        <span />
+                        <button onClick={() => nudgeFloor(0, -1)} title="Move up 5 cm" aria-label="Move this floor up 5 cm">↑</button>
+                        <span />
+                        <button onClick={() => nudgeFloor(-1, 0)} title="Move left 5 cm" aria-label="Move this floor left 5 cm">←</button>
+                        <span />
+                        <button onClick={() => nudgeFloor(1, 0)} title="Move right 5 cm" aria-label="Move this floor right 5 cm">→</button>
+                        <span />
+                        <button onClick={() => nudgeFloor(0, 1)} title="Move down 5 cm" aria-label="Move this floor down 5 cm">↓</button>
+                        <span />
+                      </div>
+                      <div className="fit-size">
+                        <button onClick={() => scaleFloor(1 / 1.005)} title="Make this floor 0.5% smaller">− Smaller</button>
+                        <button onClick={() => scaleFloor(1.005)} title="Make this floor 0.5% larger">＋ Larger</button>
+                      </div>
+                    </div>
+                    {li > 0 && <button className="wide" onClick={refitFloor} title={`Scale and move ${doc.name} so its outer walls sit on those of ${levels[li - 1].name}`}>Fit to {levels[li - 1].name}</button>}
+                    <button className="wide" onClick={removeUnderlay} title="Stop showing this floor's plan image; what is drawn stays">Hide plan image</button>
+                  </div>
+                )}
+                {levels.length > 1 && <button className="wide danger" onClick={deleteFloor}>Delete {doc.name}</button>}
+                {levels.length > 1 && <p className="muted small">The floor below shows faintly in grey. Stairs on it cut an opening in this floor. For outside stairs, add a <b>Balcony / gallery</b> here at the top of the stairs and a door in the wall.</p>}
+              </Section>
+
+              <Section title="Selection">
+                {!selection.length && <p className="muted small">Nothing selected. Double-click a room to pick it with its walls and furniture; Shift+drag a box to pick several things.</p>}
+                {selection.length > 1 && (
+                  <>
+                    <div className="row"><b>{selection.length} selected</b></div>
+                    <p className="muted small">{cap(describeSel(selection))}.</p>
+                    <div className="seg full">
+                      <button onClick={() => copySel()} title="Copy (Ctrl+C). Paste with Ctrl+V where the mouse is.">⧉ Copy</button>
+                      <button onClick={() => { const c = makeClip(); if (c) pasteClip(c, li, 'offset'); }} title="Duplicate, 1 m to the side (Ctrl+D)">⿻ Duplicate</button>
+                      <button onClick={rotateSel} title="Turn a quarter turn clockwise">⟳ Rotate</button>
+                    </div>
+                    <button className="wide danger" onClick={() => deleteSelection()}>Delete {selection.length} things</button>
+                    <p className="muted small">Drag any of them to move them all; walls joined on stretch along. Arrow keys nudge (Shift: ten times as far).</p>
+                  </>
+                )}
+                {levels.length > 1 && selection.length > 0 && !(one?.kind === 'opening') && (
+                  <label className="field"><span>Copy to another floor, same place</span>
+                    <select value="" onChange={(e) => e.target.value !== '' && copyToFloor(+e.target.value)}>
+                      <option value="">Choose a floor…</option>
+                      {levels.map((l, i) => (i === li ? null : <option key={l.id} value={i}>{l.name}</option>))}
+                    </select>
+                  </label>
+                )}
+                {selWall && (
+                  <>
+                    <div className="seg full">
+                      {['exterior', 'interior'].map((k) => (
+                        <button key={k} className={selWall.kind === k ? 'active' : ''} onClick={() => setSelWallKind(k)}
+                          title={`Make this an ${k} wall (${thickM[k]} m thick)`}>{cap(k)}</button>
+                      ))}
+                    </div>
+                    <NumField label="Length (m)" value={+(len(selWall) / ppm).toFixed(3)} step={0.05} min={0.05} onCommit={setWallLength} />
+                    <div className="field"><span className="muted small">A new length moves the</span>
+                      <div className="seg full">
+                        {[1, 2].map((e) => {
+                          const me = e === 1 ? [selWall.x1, selWall.y1] : [selWall.x2, selWall.y2];
+                          const other = e === 1 ? [selWall.x2, selWall.y2] : [selWall.x1, selWall.y1];
+                          return <button key={e} className={growEnd === e ? 'active' : ''} onClick={() => setGrowEnd(e)}>{cap(sideName(me, other))} end</button>;
+                        })}
+                      </div>
+                    </div>
+                    <NumField label="Thickness (m)" value={+(selWall.thickness / ppm).toFixed(3)} step={0.01} min={0.02}
+                      onCommit={(v) => updateWall({ thickness: Math.max(1, v * ppm) })} />
+                    {selWall.kind === 'exterior' && <FacadePicker label="Outside finish" value={selWall.facade || ''} building={settings.facade} onPick={setWallsFacade} />}
+                    <button className="wide danger" onClick={() => deleteSelection()}>Delete wall</button>
+                  </>
+                )}
+                {selOpening && (
+                  <>
+                    <div className="seg full">
+                      {['door', 'window'].map((t) => (
+                        <button key={t} className={selOpening.type === t ? 'active' : ''} onClick={() => updateOpening({ type: t })}>{t === 'door' ? '🚪 Door' : '🪟 Window'}</button>
+                      ))}
+                    </div>
+                    {selOpening.type === 'door' && (
+                      <div className="seg full">
+                        <button onClick={() => updateOpening({ hinge: selOpening.hinge === 2 ? 1 : 2 })} title="Move the hinges to the other side of the doorway">⇆ Flip hinge</button>
+                        <button onClick={() => updateOpening({ swing: selOpening.swing === -1 ? 1 : -1 })} title="Open into the room on the other side">⇅ Flip swing</button>
+                      </div>
+                    )}
+                    {span && (
+                      <>
+                        <NumField label="Width (m)" value={+(span.width / ppm).toFixed(3)} step={0.05} min={0.1} onCommit={setOpeningWidth} />
+                        <NumField label={`Distance from ${sideName(span.start, span.end)} (m)`} value={+(span.offset / ppm).toFixed(3)} step={0.05} min={0}
+                          onCommit={(m) => placeSel(m * ppm, span.width)} />
+                        <NumField label={`Distance from ${sideName(span.end, span.start)} (m)`} value={+(span.rest / ppm).toFixed(3)} step={0.05} min={0}
+                          onCommit={(m) => placeSel(span.total - span.width - m * ppm, span.width)} />
+                        <p className="muted small">Measured to the end of this stretch of wall: {(span.total / ppm).toFixed(2)} m in all.</p>
+                      </>
+                    )}
+                    <button className="wide" onClick={() => deleteSelection(true)}>Replace with wall</button>
+                    <button className="wide danger" onClick={() => deleteSelection(false)}>Remove (leave open)</button>
+                  </>
+                )}
+                {selection.length > 1 && selWalls.length === selection.length && selWalls.some((w) => w.kind === 'exterior') && (
+                  <FacadePicker label={`Outside finish of these ${selWalls.length} walls`} value={selWalls.every((w) => w.facade === selWalls[0].facade) ? selWalls[0].facade || '' : null}
+                    building={settings.facade} onPick={setWallsFacade} />
+                )}
+                {selItem && (
+                  <>
+                    <div className="row"><b>{FURNITURE[selItem.type]?.icon} {selModel ? selModel.name : selItem.type === 'model' ? 'Missing 3D model' : FURNITURE[selItem.type]?.name || selItem.type}</b></div>
+                    {selItem.type === 'column' && <FacadePicker label="Finish" value={selItem.facade || 'boards-dark'} onPick={(id) => updateItem((x) => ({ ...x, facade: id || 'boards-dark' }))} />}
+                    {FURNITURE[selItem.type]?.site && <p className="muted small">{selItem.type === 'tree' || selItem.type === 'conifer' ? 'Width and depth set the crown; the tree is about 1.4 times (conifer 2.5 times) as tall as it is wide.' : 'Outside item: it shows in 3D and in renders.'}</p>}
+                    {selItem.type === 'landing' && <p className="muted small">On an upper floor it is a balcony or gallery at floor level, with a railing along every edge that is not against a wall, another balcony or the top of stairs. Put several side by side for a long gallery. On the ground floor it is a terrace.</p>}
+                    {selItem.type === 'model' ? (
+                      <>
+                        {/* Your own model keeps its proportions: any one size sets the others. */}
+                        <NumField label="Width (m)" value={+(selItem.w / ppm).toFixed(3)} step={0.05} min={0.05} onCommit={(m) => updateItem((x) => scaleItem(x, (m * ppm) / x.w))} />
+                        <NumField label="Depth (m)" value={+(selItem.d / ppm).toFixed(3)} step={0.05} min={0.05} onCommit={(m) => updateItem((x) => scaleItem(x, (m * ppm) / x.d))} />
+                        {selModel && <NumField label="Height (m)" value={+modelHeight(selItem, ppm).toFixed(3)} step={0.05} min={0.05} onCommit={(m) => updateItem((x) => scaleItem(x, m / modelHeight(x, ppm)))} />}
+                        {selModel && <button className="wide" onClick={() => updateItem((x) => ({ ...x, w: selModel.w * ppm, d: selModel.d * ppm }))}>Size as in the file ({selModel.w} × {selModel.d} m)</button>}
+                        <p className="muted small">{selModel ? 'Your own 3D model. Changing one size scales the whole model.' : 'This 3D model is no longer in the project, so it shows as a grey box. Delete it and place the model again.'}</p>
+                      </>
+                    ) : (
+                      <>
+                        <NumField label="Width (m)" value={+(selItem.w / ppm).toFixed(3)} step={0.05} min={0.1} onCommit={(m) => updateItem((x) => ({ ...x, w: m * ppm }))} />
+                        <NumField label="Depth (m)" value={+(selItem.d / ppm).toFixed(3)} step={0.05} min={0.1} onCommit={(m) => updateItem((x) => ({ ...x, d: m * ppm }))} />
+                      </>
+                    )}
+                    <button className="wide" onClick={() => updateItem((x) => rotateItem(x, 90))} title="Rotate a quarter turn clockwise">⟳ Rotate 90°</button>
+                    <p className="muted small">Drag it to move it. It snaps to the grid and flat against walls; hold Shift to move it freely.</p>
+                    <button className="wide danger" onClick={() => deleteSelection()}>Delete</button>
+                  </>
+                )}
+              </Section>
+
+              {tool === 'furniture' && (
+                <Section title="Furniture">
+                  {[['Inside and structure', FURNITURE_TYPES.filter((t) => !FURNITURE[t].site)], ['Outside', FURNITURE_TYPES.filter((t) => FURNITURE[t].site)]].map(([title, types]) => (
+                    <div key={title}>
+                      <div className="sub-title">{title}</div>
+                      <div className="item-grid">
+                        {types.map((t) => (
+                          <button key={t} className={itemType === t ? 'active' : ''} onClick={() => setItemType(t)}
+                            title={`${FURNITURE[t].name}, ${FURNITURE[t].w} × ${FURNITURE[t].d} m`}>
+                            <span className="ic">{FURNITURE[t].icon}</span><span className="nm">{FURNITURE[t].name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  <div className="sub-title">Your 3D models</div>
+                  {userModels.length > 0 && (
+                    <div className="item-grid">
+                      {userModels.map((m) => (
+                        <button key={m.id} className={itemType === 'model' && itemModelId === m.id ? 'active' : ''} onClick={() => { setItemType('model'); setItemModelId(m.id); }}
+                          title={`${m.name}, ${m.w} × ${m.d} m, ${m.h} m tall`}>
+                          <span className="ic">📦</span><span className="nm">{m.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <button className="wide" onClick={() => modelFileRef.current?.click()}>＋ Add a GLB model…</button>
+                  <input ref={modelFileRef} type="file" accept=".glb,.gltf" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; importModelFile(f); }} />
+                  {itemType === 'model' && itemModelId ? (
+                    <>
+                      <p className="muted small">Click on the plan to place it. Its front (+Z in the file) faces the same way as the front of other furniture; rotate it if it does not.</p>
+                      <button className="wide danger" onClick={() => removeModel(itemModelId)}>Remove this model from the project</button>
+                    </>
+                  ) : !userModels.length && (
+                    <p className="muted small">Trees, cars, people or furniture as .glb files, for example from Blender, SketchUp, Sketchfab or Poly Haven. They are kept inside the project file.</p>
+                  )}
+                  {FURNITURE[itemType]?.site && <p className="muted small">Outside items go on the ground floor round the building. Each tree, car and person looks a little different. Set the size after placing: a tree's width is its crown.</p>}
+                  <button className="wide" onClick={() => setItemRot((r) => (r + 90) % 360)}>⟳ Rotate before placing ({itemRot}°)</button>
+                </Section>
+              )}
+
+              <Section title="New items">
+                <div className="field"><span>New walls are</span>
+                  <div className="seg full">
+                    {['exterior', 'interior'].map((k) => (
+                      <button key={k} className={wallKind === k ? 'active' : ''} onClick={() => setWallKind(k)}>{cap(k)}</button>
+                    ))}
+                  </div>
+                </div>
+                <NumField label={`${cap(wallKind)} wall thickness (m)`} value={wallThicknessM} step={0.01} min={0.02}
+                  onCommit={(v) => setThickM((t) => ({ ...t, [wallKind]: v }))} />
+                <NumField label="Door width (m)" value={doorWidthM} step={0.05} min={0.4} onCommit={setDoorWidthM} />
+                <NumField label="Window width (m)" value={windowWidthM} step={0.05} min={0.3} onCommit={setWindowWidthM} />
+              </Section>
+
+              <Section title="3D model">
+                <div className="field"><span>Look</span>
+                  <div className="seg full">
+                    {[['simple', 'Simple'], ['realistic', 'Realistic']].map(([v, t]) => (
+                      <button key={v} className={(settings.look || 'simple') === v ? 'active' : ''} onClick={() => setSettings((st) => ({ ...st, look: v }))}
+                        title={v === 'realistic' ? 'Sky, grass, soft shadows and shading where surfaces meet. Slower on older computers.' : 'Plain and fast'}>{t}</button>
+                    ))}
+                  </div>
+                </div>
+                <FacadePicker label="Outside walls" value={settings.facade || DEFAULT_FACADE} onPick={(id) => setSettings((st) => ({ ...st, facade: id || DEFAULT_FACADE }))}
+                  help="Select outer walls to give them a finish of their own." />
+                <div className="field"><span>Window and door frames</span>
+                  <div className="paints">
+                    {FRAME_COLORS.map((c) => (
+                      <button key={c.color} className={`paint ${settings.frameColor === c.color ? 'active' : ''}`} style={{ background: c.color }} title={c.name}
+                        aria-label={`${c.name} frames`} onClick={() => setSettings((st) => ({ ...st, frameColor: c.color }))} />
+                    ))}
+                  </div>
+                </div>
+                <Slider label="Wall height" value={settings.wallHeight} min={0.3} max={5} step={0.05} fmt={(v) => `${v.toFixed(2)} m`} onChange={(v) => setSettings((s) => ({ ...s, wallHeight: v }))} help="Lower it for a cut-away dollhouse view." />
+                <Slider label="Door height" value={settings.doorHeight} min={1.6} max={3} step={0.05} fmt={(v) => `${v.toFixed(2)} m`} onChange={(v) => setSettings((s) => ({ ...s, doorHeight: v }))} />
+                <Slider label="Window sill" value={settings.sillHeight} min={0} max={2} step={0.05} fmt={(v) => `${v.toFixed(2)} m`} onChange={(v) => setSettings((s) => ({ ...s, sillHeight: v }))} />
+                <Slider label="Window top" value={settings.windowTop} min={1} max={3} step={0.05} fmt={(v) => `${v.toFixed(2)} m`} onChange={(v) => setSettings((s) => ({ ...s, windowTop: v }))} />
+                <label className="field"><span>Floor</span>
+                  <select value={settings.floorStyle} onChange={set('floorStyle')}>
+                    <option value="rooms">Coloured rooms</option>
+                    <option value="wood">Wooden floor</option>
+                    {!drawing && <option value="plan">Original plan</option>}
+                  </select>
+                </label>
+                <label className="field"><span>Roof</span>
+                  <select value={settings.roof} onChange={set('roof')}>
+                    <option value="none">No roof</option>
+                    <option value="flat">Flat</option>
+                    <option value="shed">Mono-pitch (one slope)</option>
+                    <option value="gable">Gable (two slopes)</option>
+                    <option value="hip">Hip (four slopes)</option>
+                  </select>
+                </label>
+                {settings.roof !== 'none' && (<>
+                  {settings.roof !== 'flat' && <Slider label="Roof pitch" value={settings.roofPitch} min={settings.roof === 'shed' ? 2 : 10} max={50} step={1} fmt={(v) => `${v}°`} onChange={(v) => setSettings((st) => ({ ...st, roofPitch: v }))} />}
+                  {!(settings.roof === 'flat' && settings.roofEdge === 'parapet') && <Slider label="Overhang" value={settings.roofOverhang} min={0} max={1.2} step={0.05} fmt={(v) => `${v.toFixed(2)} m`} onChange={(v) => setSettings((st) => ({ ...st, roofOverhang: v }))} />}
+                  <label className="field"><span>Roof edge</span>
+                    <select value={settings.roof !== 'flat' && settings.roofEdge === 'parapet' ? 'fascia' : settings.roofEdge || 'none'} onChange={set('roofEdge')}>
+                      <option value="none">Plain</option>
+                      <option value="fascia">Fascia board</option>
+                      {settings.roof === 'flat' && <option value="parapet">Parapet (low wall round the roof)</option>}
+                    </select>
+                  </label>
+                  <div className="field"><span>Roof colour</span>
+                    <div className="paints">
+                      {ROOF_COLORS.map((c) => (
+                        <button key={c.color} className={`paint ${settings.roofColor === c.color ? 'active' : ''}`} style={{ background: c.color }} title={c.name}
+                          aria-label={`${c.name} roof`} onClick={() => setSettings((st) => ({ ...st, roofColor: c.color }))} />
+                      ))}
+                    </div>
+                  </div>
+                  <p className="muted small">The roof covers the top floor{levels.length > 1 ? ' and shows when it is in view' : ''}. Room labels are hidden under it. {settings.roof !== 'flat' && 'A sloped roof spans the outer rectangle of the building; use Flat for L- and U-shaped plans.'}</p>
+                </>)}
+                <label className="field"><span>Room labels in 3D</span>
+                  <select value={settings.showLabels ? settings.labelMode : 'off'}
+                    onChange={(e) => { const v = e.target.value; setSettings((st) => (v === 'off' ? { ...st, showLabels: false } : { ...st, showLabels: true, labelMode: v })); }}>
+                    <option value="all">Name and area, all rooms</option>
+                    <option value="named">Named rooms only</option>
+                    <option value="off">Off</option>
+                  </select>
+                </label>
+                {settings.showLabels && <Slider label="Skip rooms smaller than" value={settings.labelMinArea} min={0} max={20} step={0.5}
+                  fmt={(v) => (v ? `${v} m²` : 'show all')} onChange={(v) => setSettings((st) => ({ ...st, labelMinArea: v }))}
+                  help="Small rooms such as closets and halls get no label in 3D." />}
+                {levels.length > 1 && <p className="muted small">Which floors 3D shows: the floor buttons in the top-left corner of the 3D view.</p>}
+              </Section>
+
+              <Section title="2D display">
+                {(!drawing || doc.underlay) && <Slider label="Plan visibility" value={planOpacity} min={0} max={1} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={setPlanOpacity} />}
+                {drawing && <label className="check"><input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} /> Show grid</label>}
+                <label className="check"><input type="checkbox" checked={showRooms} onChange={(e) => setShowRooms(e.target.checked)} /> Show rooms</label>
+                <label className="check"><input type="checkbox" checked={showLengths} onChange={(e) => setShowLengths(e.target.checked)} /> Show wall lengths</label>
+              </Section>
+            </>
+          ) : (
+            <p className="muted small pad">Open a floor plan to begin.</p>
+          )}
+        </aside>
+
+        <main className={`stage view-${view}`}>
+          {!plan && (
+            <div className={`welcome ${dragOver ? 'drag' : ''}`}>
+              <div className="welcome-card">
+                <div className="big-logo">◧</div>
+                <h1>Turn a floor plan into 3D</h1>
+                <p>Open a scanned plan, photo or PDF, or draw one from scratch. Plan3D finds the walls, doors, windows and rooms and builds a 3D model you can walk through and export.</p>
+                <div className="welcome-actions">
+                  <button className="primary big" onClick={() => openPlan()}>Open floor plan…</button>
+                  <button className="big" onClick={() => setAskNewDrawing(true)}>Draw a new plan…</button>
+                  <button className="big" onClick={openSample}>Try the sample plan</button>
+                </div>
+                <p className="muted small">PNG · JPG · BMP · WEBP · PDF (first page). You can also drop a file here.</p>
+                <ol className="steps">
+                  <li><b>Open</b> a plan. Detection runs automatically.</li>
+                  <li><b>Fix</b> anything it missed with the Wall, Door and Window tools.</li>
+                  <li><b>Measure</b> a known length to set the real scale.</li>
+                  <li><b>Explore</b> in 3D, walk through, and export to GLB.</li>
+                </ol>
+              </div>
+            </div>
+          )}
+          <div className="pane pane-2d" style={{ display: plan && view !== '3d' ? undefined : 'none' }}>
+            <PlanEditor
+              plan={plan} walls={doc.walls} openings={doc.openings} rooms={roomsData.rooms} labels={roomsData.labels} ppm={ppm}
+              tool={tool} selection={selection} onSelect={selectSome} onCommit={commit} onMove={moveSel} onRoomPick={pickRoom} cursorRef={cursorRef}
+              onMeasure={(px) => (drawing ? notify(`Distance: ${(px / ppm).toFixed(2)} m`) : setMeasure({ px, meters: +(px / ppm).toFixed(2) }))}
+              roomNames={roomNames} planOpacity={planOpacity} showRooms={showRooms} underlay={underlay}
+              wallThicknessPx={Math.max(1, wallThicknessM * ppm)} doorWidthM={doorWidthM} windowWidthM={windowWidthM} fitKey={fitKey + view}
+              gridPx={drawing && showGrid ? ppm : 0} snapPx={drawing ? snapM * ppm : 0} showLengths={showLengths}
+              items={doc.items} wallKind={wallKind} itemType={itemType} itemModel={itemType === 'model' ? userModels.find((m) => m.id === itemModelId) || null : null} itemRot={itemRot} below={li > 0 ? levels[li - 1] : null} gaps={gaps}
+            />
+            {plan && <div className="hint">{(drawing && toolInfo?.drawHint) || toolInfo?.hint}</div>}
+            {plan && (
+              <div className="floor-tabs">
+                {[...levels.keys()].reverse().map((i) => (
+                  <button key={levels[i].id} className={i === li ? 'active' : ''} onClick={() => goFloor(i)}>{levels[i].name}</button>
+                ))}
+                <button onClick={addFloor} title="Add a floor above">＋</button>
+              </div>
+            )}
+          </div>
+          <div className="pane pane-3d" style={{ display: plan && view !== '2d' ? undefined : 'none' }}>
+            <Viewer3DView ref={viewerRef} model={model3d} />
+            {plan && levels.length > 1 && (
+              <div className="floors3d" role="group" aria-label="Floors shown in 3D">
+                <span>Show</span>
+                {[...levels.keys()].reverse().map((i) => {
+                  const on = shownIds.includes(levels[i].id);
+                  return <button key={levels[i].id} className={on ? 'active' : ''} aria-pressed={on} onClick={() => toggle3d(levels[i].id)}
+                    title={on ? `Hide ${levels[i].name} in 3D` : `Show ${levels[i].name} in 3D`}>{on ? '👁' : '◌'} {levels[i].name}</button>;
+                })}
+                <button className={shown3d ? '' : 'active'} onClick={() => setShown3d(null)}
+                  title="Show the floor you are editing and the floors below it (changes as you switch floors)">Auto</button>
+              </div>
+            )}
+          </div>
+        </main>
+
+        <aside className="sidebar right">
+          <Section title={`Rooms (${roomsData.rooms.length})`}>
+            {plan && !roomsData.rooms.length && <p className="muted small">No closed rooms found. Make sure walls and openings close each room.</p>}
+            <ul className="rooms">
+              {roomsData.rooms.map((r) => {
+                const info = roomInfo[r.id] || {};
+                const open = openRoomId === r.id;
+                const fl = floorFinish(info.floor);
+                return (
+                  <li key={r.id} className={open ? 'open' : ''}>
+                    <div className="room-row">
+                      <button className="swatch" style={{ background: roomColor(r.id) }} aria-expanded={open}
+                        title="Floor and wall finish" aria-label={`Floor and wall finish of ${roomNames[r.id] || `room ${r.id}`}`}
+                        onClick={() => setOpenRoom(open ? null : { level: li, x: r.label[0], y: r.label[1] })}>
+                        {(fl || info.wall) && <i style={{ background: fl?.color || 'transparent', borderColor: info.wall || DEFAULT_WALL }} />}
+                      </button>
+                      <input placeholder={`Room ${r.id}`} defaultValue={roomNames[r.id] || ''} key={`${li}-${r.id}-${roomNames[r.id] || ''}`}
+                        onBlur={(e) => setRoomName(r, e.target.value.trim())} onKeyDown={(e) => e.key === 'Enter' && e.target.blur()} />
+                      <span className="area">{fmtArea(r.areaPx, ppm)}</span>
+                    </div>
+                    {open && <RoomFinish info={info} floorStyle={settings.floorStyle} onChange={(patch) => setRoomInfo(r, patch)}
+                      onAll={() => { setRoomInfo(r, { floor: info.floor || '', wall: info.wall || '' }, roomsData.rooms); notify(`Finishes copied to all ${roomsData.rooms.length} rooms on ${doc.name}.`); }} />}
+                  </li>
+                );
+              })}
+            </ul>
+            {roomsData.rooms.length > 0 && !openRoomId && <p className="muted small">Click a colour square (or double-click a room in the plan) to choose its floor and wall finish for 3D.</p>}
+            {roomsData.rooms.length > 0 && <div className="row total"><span>Total floor area</span><b>{fmtArea(totalArea, ppm)}</b></div>}
+          </Section>
+          {plan && (
+            <Section title={levels.length > 1 ? `Model · ${doc.name}` : 'Model'}>
+              <div className="row"><span>Walls</span><b>{doc.walls.length}</b></div>
+              <div className="row"><span>Doors</span><b>{doc.openings.filter((o) => o.type === 'door').length}</b></div>
+              <div className="row"><span>Windows</span><b>{doc.openings.filter((o) => o.type === 'window').length}</b></div>
+              <div className="row"><span>Furniture</span><b>{doc.items.length}</b></div>
+            </Section>
+          )}
+          <Section title="Shortcuts">
+            <ul className="keys">
+              <li><kbd>V</kbd> Select <kbd>W</kbd> Wall <kbd>R</kbd> Room</li>
+              <li><kbd>D</kbd> Door <kbd>N</kbd> Window</li>
+              <li><kbd>F</kbd> Furniture <kbd>M</kbd> Measure</li>
+              <li><kbd>Del</kbd> Delete <kbd>Ctrl A</kbd> Select all</li>
+              <li><kbd>Ctrl C</kbd> Copy <kbd>Ctrl V</kbd> Paste</li>
+              <li><kbd>Ctrl D</kbd> Duplicate <kbd>←↑→↓</kbd> Nudge</li>
+              <li><kbd>Shift</kbd> click or drag: select more</li>
+              <li><kbd>Ctrl Z</kbd> Undo <kbd>Ctrl Y</kbd> Redo</li>
+              <li><kbd>Shift</kbd> Free angle while drawing</li>
+            </ul>
+            {!isElectron && <p className="muted small">Running in a browser. Files download instead of opening a save dialog.</p>}
+          </Section>
+        </aside>
+      </div>
+
+      {measure && (
+        <MeasureModal measure={measure} ppm={ppm} onClose={() => setMeasure(null)}
+          onApply={(m) => {
+            setPpm(measure.px / m);
+            setCalibrated(true);
+            setMeasure(null);
+            setTool('select');
+            notify(`Scale set: 1 m = ${(measure.px / m).toFixed(1)} px`);
+          }} />
+      )}
+      {askNewDrawing && (
+        <NewDrawingModal
+          userTemplates={userTemplates} onDeleteTemplate={deleteTemplate}
+          replacing={!!plan && levels.some((l) => l.walls.length > 0 || l.openings.length > 0)}
+          onClose={() => setAskNewDrawing(false)}
+          onCreate={(pg, t) => { setAskNewDrawing(false); startDrawing(pg, t ? t.name : 'New drawing', t?.ppm, t); }} />
+      )}
+      {askTemplateName && (
+        <NameModal title="Save as template" label="Template name" initial={planName === 'New drawing' ? '' : planName}
+          help="It will be listed under New, with all floors, furniture and room names. Templates are kept on this computer."
+          onClose={() => setAskTemplateName(false)} onSave={(n) => { setAskTemplateName(false); saveAsTemplate(n); }} />
+      )}
+      {askPrint && plan && (
+        <PrintModal title={baseName} ppm={ppm} current={li}
+          floors={levels.map((l, i) => ({ ...l, rooms: roomsAll[i]?.rooms || [], roomNames: roomNamesAll[i] || {}, below: levels[i - 1] || null, labels: roomsAll[i]?.labels || null, W: plan.width, H: plan.height }))}
+          onClose={() => setAskPrint(false)}
+          onSave={async (sheet, name) => {
+            const p = await savePdf(sheet.html, name, sheet.paper);
+            if (p) { setAskPrint(false); notify(isElectron ? `Plan saved as PDF (1:${sheet.scale} on ${sheet.paper}).` : 'Plan opened for printing.'); }
+          }} />
+      )}
+      {busy && <div className="busy"><div className="spinner" />{busy}</div>}
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}
+
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+/** An item made f times bigger across and front to back (your own models keep their proportions). */
+const scaleItem = (it, f) => (f > 0 && Number.isFinite(f) ? { ...it, w: it.w * f, d: it.d * f } : it);
+const fileName = (p) => String(p).split(/[\\/]/).pop();
+
+/** "3 walls, 1 door and 2 pieces of furniture" */
+function describeSel(sel) {
+  const n = (k) => sel.filter((s) => s.kind === k).length;
+  const parts = [[n('wall'), 'wall', 'walls'], [n('opening'), 'door or window', 'doors and windows'], [n('item'), 'piece of furniture', 'pieces of furniture']]
+    .filter(([c]) => c).map(([c, a, b]) => `${c} ${c === 1 ? a : b}`);
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0] || 'nothing';
+}
+
+/** Colour picker that reports only when the picker closes (not on every move inside it). */
+function ColorInput({ value, onPick, ...rest }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const el = ref.current;
+    const h = () => onPick(el.value);
+    el.addEventListener('change', h);
+    return () => el.removeEventListener('change', h);
+  }, [onPick]);
+  useEffect(() => { if (ref.current) ref.current.value = value; }, [value]);
+  return <input ref={ref} type="color" defaultValue={value} {...rest} />;
+}
+
+/** Floor and wall finish of one room. */
+function RoomFinish({ info, floorStyle, onChange, onAll }) {
+  const dflt = { rooms: 'room colour', wood: 'wooden floor', plan: 'original plan' }[floorStyle] || 'model setting';
+  return (
+    <div className="room-finish">
+      <label className="field"><span>Floor</span>
+        <select value={info.floor || ''} onChange={(e) => onChange({ floor: e.target.value })}>
+          <option value="">Model default ({dflt})</option>
+          {FLOOR_FINISHES.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+        </select>
+      </label>
+      <div className="field"><span>Walls</span>
+        <div className="paints">
+          {WALL_PAINTS.map((p) => (
+            <button key={p.color} className={`paint ${(info.wall || '') === p.color ? 'active' : ''}`} style={{ background: p.color }}
+              title={p.name} aria-label={`Paint the walls ${p.name.toLowerCase()}`} onClick={() => onChange({ wall: p.color === DEFAULT_WALL ? '' : p.color })} />
+          ))}
+          <ColorInput className="paint-custom" value={info.wall || DEFAULT_WALL} onPick={(c) => onChange({ wall: c })} title="Any colour" aria-label="Pick any wall colour" />
+        </div>
+      </div>
+      <button className="link" onClick={onAll}>Use these finishes in every room on this floor</button>
+    </div>
+  );
+}
+
+// Small previews of the outside finishes, drawn once.
+let facadeSwatches = null;
+const facadeSwatch = (id) => {
+  facadeSwatches ||= Object.fromEntries(FACADES.map((f) => [f.id, drawFinish({ ...f, tile: f.tile / 2 }, 48).toDataURL()]));
+  return facadeSwatches[id];
+};
+
+/** Choose an outside finish. value '' = the building's finish (when `building` is given); null = mixed. */
+function FacadePicker({ label, value, building, onPick, help }) {
+  const opts = building !== undefined ? [{ id: '', name: `Same as the building (${facadeFinish(building).name.toLowerCase()})` }, ...FACADES] : FACADES;
+  return (
+    <div className="field"><span>{label}</span>
+      <div className="facades">
+        {opts.map((f) => (
+          <button key={f.id || 'building'} className={`facade ${value === f.id ? 'active' : ''}`} title={f.name} aria-label={f.name}
+            style={{ backgroundImage: `url(${facadeSwatch(f.id || building)})` }} onClick={() => onPick(f.id)}>{f.id ? '' : '⌂'}</button>
+        ))}
+      </div>
+      {help && <p className="muted small">{help}</p>}
+    </div>
+  );
+}
+
+function Section({ title, children }) {
+  return (
+    <section className="section">
+      <h3>{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+function Slider({ label, value, min, max, step, onChange, fmt = (v) => v, auto, onAuto, help }) {
+  return (
+    <label className="field slider" title={help}>
+      <span className="lbl">{label}
+        <span className="val">{fmt(value)}{onAuto && (auto ? <em className="auto">auto</em> : <button className="link" onClick={(e) => { e.preventDefault(); onAuto(); }}>auto</button>)}</span>
+      </span>
+      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(parseFloat(e.target.value))} />
+    </label>
+  );
+}
+
+function NumField({ label, value, onCommit, step = 0.01, min = 0 }) {
+  const [v, setV] = useState(String(value));
+  useEffect(() => setV(String(value)), [value]);
+  const done = () => {
+    const n = parseFloat(String(v).replace(',', '.'));
+    if (Number.isFinite(n) && n >= min) onCommit(n); else setV(String(value));
+  };
+  return (
+    <label className="field num">
+      <span>{label}</span>
+      <input type="number" value={v} step={step} min={min} onChange={(e) => setV(e.target.value)} onBlur={done} onKeyDown={(e) => e.key === 'Enter' && e.target.blur()} />
+    </label>
+  );
+}
+
+function MeasureModal({ measure, ppm, onClose, onApply }) {
+  const [m, setM] = useState(String(measure.meters));
+  const ref = useRef(null);
+  useEffect(() => { ref.current?.select(); }, []);
+  const apply = () => {
+    const n = parseFloat(m.replace(',', '.'));
+    if (Number.isFinite(n) && n > 0) onApply(n);
+  };
+  return (
+    <div className="modal-bg" onMouseDown={onClose}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+        <h2>Measured length</h2>
+        <p>With the current scale this line is <b>{(measure.px / ppm).toFixed(2)} m</b> ({measure.px.toFixed(0)} px).</p>
+        <p>If you know its real length, enter it to set the scale for the whole plan:</p>
+        <div className="modal-input">
+          <input ref={ref} type="text" inputMode="decimal" value={m} onChange={(e) => setM(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') apply(); if (e.key === 'Escape') onClose(); }} autoFocus />
+          <span>meters</span>
+        </div>
+        <div className="modal-actions">
+          <button onClick={onClose}>Just measuring</button>
+          <button className="primary" onClick={apply}>Set scale</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PrintModal({ title, floors, ppm, current, onClose, onSave }) {
+  const [which, setWhich] = useState(floors.length > 1 ? 'all' : 'this');
+  const [paper, setPaper] = useState('auto');
+  const [scale, setScale] = useState('auto');
+  const [furniture, setFurniture] = useState(true);
+  const [lengths, setLengths] = useState(true);
+  const chosen = which === 'all' ? floors : [floors[current]];
+  const sheet = useMemo(() => buildSheets({ floors: chosen, ppm, title, paper, scale, furniture, lengths }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [floors, which, current, ppm, title, paper, scale, furniture, lengths]);
+  const [pw, ph] = sheet ? PAPERS[sheet.paper] : [297, 210];
+  const boxW = 560, zoom = boxW / (pw * 96 / 25.4);
+  const name = `${title}${which === 'this' && floors.length > 1 ? ` - ${floors[current].name}` : ''}.pdf`;
+  return (
+    <div className="modal-bg" onMouseDown={onClose}>
+      <div className="modal print-modal" onMouseDown={(e) => e.stopPropagation()}>
+        <h2>Print plan / save as PDF</h2>
+        <div className="print-opts">
+          {floors.length > 1 && (
+            <label className="field"><span>Floors</span>
+              <select value={which} onChange={(e) => setWhich(e.target.value)}>
+                <option value="all">All floors, one page each</option>
+                <option value="this">Only {floors[current].name}</option>
+              </select>
+            </label>
+          )}
+          <label className="field"><span>Paper (landscape)</span>
+            <select value={paper} onChange={(e) => setPaper(e.target.value)}>
+              <option value="auto">Automatic</option>
+              {Object.keys(PAPERS).map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </label>
+          <label className="field"><span>Scale</span>
+            <select value={scale} onChange={(e) => setScale(e.target.value === 'auto' ? 'auto' : +e.target.value)}>
+              <option value="auto">Automatic</option>
+              {SCALES.map((v) => <option key={v} value={v}>1:{v}</option>)}
+            </select>
+          </label>
+          <label className="check"><input type="checkbox" checked={lengths} onChange={(e) => setLengths(e.target.checked)} /> Wall lengths</label>
+          <label className="check"><input type="checkbox" checked={furniture} onChange={(e) => setFurniture(e.target.checked)} /> Furniture</label>
+        </div>
+        {sheet ? (<>
+          <p className={sheet.fit ? 'muted small' : 'warn-text small'}>
+            {sheet.fit ? `1:${sheet.scale} on ${sheet.paper}` : `The plan does not fit on ${sheet.paper} at 1:${sheet.scale}. Choose a smaller scale (a larger number) or bigger paper.`}
+            {sheet.pages > 1 ? ` · ${sheet.pages} pages` : ''}. Print at 100% (actual size) to keep the scale.
+          </p>
+          <div className="print-preview" style={{ width: boxW, height: Math.round(boxW * ph / pw) }}>
+            <iframe title="Preview" srcDoc={sheet.html} sandbox=""
+              style={{ width: `${pw}mm`, height: `${ph * sheet.pages}mm`, transform: `scale(${zoom})` }} />
+          </div>
+        </>) : <p className="muted small">There is nothing to print on {which === 'all' ? 'these floors' : 'this floor'} yet.</p>}
+        <div className="modal-actions">
+          <button onClick={onClose}>Cancel</button>
+          <button className="primary" disabled={!sheet} onClick={() => onSave(sheet, name)}>{isElectron ? 'Save PDF…' : 'Print…'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function NameModal({ title, label, help, initial = '', onClose, onSave }) {
+  const [v, setV] = useState(initial);
+  const save = () => { if (v.trim()) onSave(v.trim()); };
+  return (
+    <div className="modal-bg" onMouseDown={onClose}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+        <h2>{title}</h2>
+        {help && <p>{help}</p>}
+        <div className="modal-input">
+          <input type="text" value={v} onChange={(e) => setV(e.target.value)} aria-label={label} placeholder={label} autoFocus
+            onKeyDown={(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') onClose(); }} />
+        </div>
+        <div className="modal-actions">
+          <button onClick={onClose}>Cancel</button>
+          <button className="primary" onClick={save} disabled={!v.trim()}>Save</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function NewDrawingModal({ replacing, onClose, onCreate, userTemplates = [], onDeleteTemplate }) {
+  const [tid, setTid] = useState('blank');
+  const [w, setW] = useState(String(DEFAULT_PAGE.w));
+  const [h, setH] = useState(String(DEFAULT_PAGE.h));
+  const all = [...TEMPLATES, ...userTemplates];
+  const t = all.find((x) => x.id === tid) || TEMPLATES[0];
+  const blank = !t.size && !t.levels;
+  const num = (s) => parseFloat(String(s).replace(',', '.'));
+  const ok = (n) => Number.isFinite(n) && n >= PAGE_MIN && n <= PAGE_MAX;
+  const valid = !blank || (ok(num(w)) && ok(num(h)));
+  const create = () => {
+    if (!valid) return;
+    if (blank) onCreate({ w: num(w), h: num(h) });
+    else onCreate(t.levels ? t.page : templatePage(t), t);
+  };
+  const keys = (e) => { if (e.key === 'Enter') create(); if (e.key === 'Escape') onClose(); };
+  return (
+    <div className="modal-bg" onMouseDown={onClose}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+        <h2>New drawing</h2>
+        <div className="templates" role="radiogroup" aria-label="Start from">
+          {all.map((x) => (
+            <div key={x.id} className="template-row">
+              <button role="radio" aria-checked={tid === x.id} className={tid === x.id ? 'active' : ''} onClick={() => setTid(x.id)}>
+                <b>{x.name}</b><span className="muted">{x.desc}</span>
+              </button>
+              {x.levels && <button className="del" title={`Delete the template “${x.name}”`} aria-label={`Delete template ${x.name}`}
+                onClick={() => { if (tid === x.id) setTid('blank'); onDeleteTemplate(x.id); }}>✕</button>}
+            </div>
+          ))}
+        </div>
+        {!blank && <p className="muted small">Everything in the template can be changed: walls, doors, windows, furniture and room names.</p>}
+        {blank && <p>How big is the area you want to draw? Leave some room around the building. You can draw up to the edge of the page.</p>}
+        {blank && <div className="modal-input">
+          <input type="text" inputMode="decimal" value={w} onChange={(e) => setW(e.target.value)} onKeyDown={keys} autoFocus aria-label="Width in metres" />
+          <span>×</span>
+          <input type="text" inputMode="decimal" value={h} onChange={(e) => setH(e.target.value)} onKeyDown={keys} aria-label="Depth in metres" />
+          <span>m</span>
+        </div>}
+        {!valid &&<p className="muted small">Width and depth must each be between {PAGE_MIN} and {PAGE_MAX} m.</p>}
+        {replacing && <p className="muted small">This closes the current plan. Save it first if you want to keep your changes.</p>}
+        <div className="modal-actions">
+          <button onClick={onClose}>Cancel</button>
+          <button className="primary" onClick={create} disabled={!valid}>Start drawing</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The room list after an action: unchanged, replaced, or a function of the old list. */
+const nextRooms = (state, a) => (a.rooms === undefined ? state.doc.rooms || [] : typeof a.rooms === 'function' ? a.rooms(state.doc.rooms || []) : a.rooms);
+
+function editReducer(state, action) {
+  const push = (doc) => ({ doc, past: [...state.past.slice(-99), state.doc], future: [] });
+  switch (action.type) {
+    case 'commit': case 'patch': {
+      const levels = state.doc.levels.map((l, i) => (i === action.level ? { ...l, ...action.doc } : l));
+      const doc = { levels, rooms: nextRooms(state, action) };
+      // 'patch' changes the document without adding an undo step (automatic fixes after detection).
+      if (action.type === 'patch') return { ...state, doc };
+      return push(doc);
+    }
+    case 'levels': return push({ levels: action.levels, rooms: nextRooms(state, action) });
+    case 'rooms': {
+      const doc = { ...state.doc, rooms: nextRooms(state, action) };
+      return action.quiet ? { ...state, doc } : push(doc);
+    }
+    case 'reset': return { doc: { levels: action.levels, rooms: action.rooms || [] }, past: [], future: [] };
+    case 'undo':
+      if (!state.past.length) return state;
+      return { doc: state.past[state.past.length - 1], past: state.past.slice(0, -1), future: [state.doc, ...state.future] };
+    case 'redo':
+      if (!state.future.length) return state;
+      return { doc: state.future[0], past: [...state.past, state.doc], future: state.future.slice(1) };
+    default: return state;
+  }
+}

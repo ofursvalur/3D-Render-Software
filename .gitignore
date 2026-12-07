@@ -1,0 +1,6 @@
+node_modules/
+dist/
+release/
+# Your own projects (client drawings) stay out of the repository.
+/*.plan3d
+*.log
