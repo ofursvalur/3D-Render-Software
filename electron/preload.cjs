@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('plan3d', {
   openPlan: () => ipcRenderer.invoke('open-plan'),
   openProject: () => ipcRenderer.invoke('open-project'),
+  openIfc: () => ipcRenderer.invoke('open-ifc'),
   saveFile: (defaultName, filters, data) => ipcRenderer.invoke('save-file', { defaultName, filters, data }),
   writeProject: (filePath, data) => ipcRenderer.invoke('write-project', { filePath, data }),
   setUnsaved: (v) => ipcRenderer.send('set-unsaved', !!v),

@@ -26,6 +26,13 @@ export async function pickProjectFile() {
   return f ? { text: await f.text(), path: null } : null;
 }
 
+/** Ask the user for an IFC model. Resolves to { name, text } or null. */
+export async function pickIfcFile() {
+  if (bridge?.openIfc) return bridge.openIfc();
+  const f = await pickBrowser('.ifc');
+  return f ? { name: f.name, text: await f.text() } : null;
+}
+
 /** Save a project again to the file it came from or was last saved to (desktop app only). */
 export const writeProject = (filePath, data) => bridge.writeProject(filePath, data);
 export const canQuickSave = !!bridge?.writeProject;

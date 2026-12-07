@@ -1,0 +1,144 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { computeRooms } from '../src/detection/core.js';
+import { roomOutlines } from '../src/lib/outline.js';
+import { cutOpening } from '../src/lib/geometry.js';
+import { buildModel } from '../src/lib/bim.js';
+import { writeIfc } from '../src/lib/ifc.js';
+import { importIfc, parseStep, decodeStepString, minRect, healJoints } from '../src/lib/ifcimport.js';
+
+const PPM = 20;
+const near = (a, b, e) => Math.abs(a - b) <= e;
+
+function house() {
+  const box = (p) => [
+    { id: `a${p}`, x1: 50, y1: 50, x2: 350, y2: 50, thickness: 6, extendEnds: true, kind: 'exterior' },
+    { id: `b${p}`, x1: 350, y1: 50, x2: 350, y2: 250, thickness: 6, extendEnds: true, kind: 'exterior' },
+    { id: `c${p}`, x1: 350, y1: 250, x2: 50, y2: 250, thickness: 6, extendEnds: true, kind: 'exterior' },
+    { id: `d${p}`, x1: 50, y1: 250, x2: 50, y2: 50, thickness: 6, extendEnds: true, kind: 'exterior' },
+    { id: `m${p}`, x1: 200, y1: 50, x2: 200, y2: 250, thickness: 2, extendEnds: false, kind: 'interior' },
+  ];
+  let walls = box('g');
+  const openings = [];
+  const cut = (id, x, y, type, w, extra = {}) => { const r = cutOpening(walls, id, x, y, w, type); walls = r.walls; openings.push({ ...r.opening, ...extra }); };
+  cut('ag', 100, 50, 'window', 24);
+  cut('cg', 290, 250, 'door', 18);
+  cut('mg', 200, 150, 'door', 18, { style: 'double' });
+  cut('bg', 350, 150, 'window', 30, { sill: 0.4 });
+  const st = { id: 's', type: 'stairs', x: 120, y: 170, w: 1 * PPM, d: 4 * PPM, rot: 0 };
+  const levels = [
+    { id: 'g', name: 'Ground floor', walls, openings, items: [st] },
+    { id: 'f', name: 'Upper floor', walls: box('f'), openings: [], items: [] },
+  ];
+  const rooms = levels.map((l) => { const r = computeRooms(l.walls, l.openings, 400, 300, { minArea: 100 }); roomOutlines(r.labels, r.rooms, 400, 300, [...l.walls, ...l.openings]); return r; });
+  const info = [Object.fromEntries(rooms[0].rooms.map((r) => [r.id, { name: r.label[0] < 200 ? 'Stofa' : 'Eldhús' }])), {}];
+  const settings = { wallHeight: 2.6, doorHeight: 2.1, sillHeight: 0.9, windowTop: 2.1 };
+  return writeIfc(buildModel({ name: 'Hús', levels, rooms, roomInfo: info, settings, ppm: PPM, width: 400, height: 300 }), { fileName: 'h.ifc', projectKey: 'h' });
+}
+
+test('STEP: strings with escapes, typed values, lists and references', () => {
+  const e = parseStep(String.raw`ISO-10303-21;
+DATA;
+#1=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.T.),$);
+#2=IFCWALL('x',#5,'Veggur \X2\00ED\X0\ st''ofu',$,$,(1.5,-2.E-1),*);
+ENDSEC;`);
+  assert.deepEqual(e.get(1).args[2], { t: 'IFCBOOLEAN', v: { e: 'T' } });
+  assert.equal(e.get(2).args[2], "Veggur í st'ofu");
+  assert.deepEqual(e.get(2).args[5], [1.5, -0.2]);
+  assert.deepEqual(e.get(2).args[1], { ref: 5 });
+  assert.equal(decodeStepString(String.raw`\X\E9`), 'é');
+});
+
+test('footprints: the smallest rectangle round a turned wall, and corners joined up', () => {
+  const a = Math.PI / 6, c = Math.cos(a), s = Math.sin(a);
+  const pts = [[0, 0], [4, 0], [4, 0.2], [0, 0.2]].map(([x, y]) => [x * c - y * s, x * s + y * c]);
+  const r = minRect(pts);
+  assert.ok(near(r.len, 4, 1e-9) && near(r.wid, 0.2, 1e-9));
+  assert.ok(near(Math.abs(r.u[0]), c, 1e-9));
+  const h = healJoints([{ x1: 0, y1: 0, x2: 96, y2: 0, thickness: 10 }, { x1: 100, y1: 5, x2: 100, y2: 100, thickness: 10 }]);
+  assert.deepEqual([h[0].x2, h[1].y1], [100, 0], 'both ends meet where the centre lines cross');
+});
+
+test('a Plan3D IFC file comes back as the same building', () => {
+  const r = importIfc(house(), { ppmFor: () => 20 });
+  assert.equal(r.levels.length, 2);
+  assert.deepEqual(r.levels.map((l) => l.name), ['Ground floor', 'Upper floor']);
+  assert.equal(r.settings.wallHeight, 2.6);
+  const g = r.levels[0];
+  // The outer walls: 15 × 10 m between centre lines (300 × 200 px at 20 px/m), whatever the page offset.
+  const ext = g.walls.filter((w) => w.kind === 'exterior');
+  const xs = ext.flatMap((w) => [w.x1, w.x2]), ys = ext.flatMap((w) => [w.y1, w.y2]);
+  assert.ok(near(Math.max(...xs) - Math.min(...xs), 300, 1), `width ${Math.max(...xs) - Math.min(...xs)}`);
+  assert.ok(near(Math.max(...ys) - Math.min(...ys), 200, 1), `depth ${Math.max(...ys) - Math.min(...ys)}`);
+  for (const w of ext) assert.ok(near(w.thickness, 6, 0.5), `thickness ${w.thickness}`);
+  assert.ok(g.walls.some((w) => w.kind === 'interior' && near(w.thickness, 2, 0.3)), 'the inside wall');
+  assert.equal(g.openings.filter((o) => o.type === 'door').length, 2);
+  assert.equal(g.openings.filter((o) => o.type === 'window').length, 2);
+  const wide = g.openings.find((o) => o.type === 'window' && near(Math.hypot(o.x2 - o.x1, o.y2 - o.y1), 30, 1));
+  assert.ok(wide, 'the 1.5 m window');
+  assert.equal(wide.sill, 0.4);
+  assert.ok(g.openings.some((o) => o.style === 'double'), 'the double door');
+  for (const o of g.openings) assert.ok(near(Math.hypot(o.x2 - o.x1, o.y2 - o.y1), { 24: 24, 18: 18, 30: 30 }[Math.round(Math.hypot(o.x2 - o.x1, o.y2 - o.y1))] ?? -1, 1));
+  assert.deepEqual(r.roomNames.filter((n) => n.level === 0).map((n) => n.name).sort(), ['Eldhús', 'Stofa']);
+  const st = g.items.find((i) => i.type === 'stairs');
+  assert.ok(st && near(st.w, 20, 1) && near(st.d, 80, 1), 'the stairs, 1 × 4 m');
+  assert.equal(r.counts.doors, 2);
+  assert.equal(r.levels[1].walls.length, 5, 'the upper floor has its five walls (the gables are left out)');
+});
+
+test('a millimetre file from elsewhere: walls from their extruded footprints, axis on a face', () => {
+  // Two walls meeting in an L, as Revit or ArchiCAD would write them: in millimetres, a rectangle profile
+  // extruded 2700 up, placed by a local placement; the first has its axis on its outer face.
+  const text = `ISO-10303-21;
+HEADER;
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+#2=IFCUNITASSIGNMENT((#1));
+#3=IFCPROJECT('p',$,'Test project',$,$,$,$,$,#2);
+#10=IFCCARTESIANPOINT((0.,0.,0.));
+#11=IFCAXIS2PLACEMENT3D(#10,$,$);
+#12=IFCLOCALPLACEMENT($,#11);
+#13=IFCBUILDINGSTOREY('s',$,'Level 1',$,$,#12,$,$,.ELEMENT.,0.);
+#20=IFCCARTESIANPOINT((1000.,2000.,0.));
+#21=IFCAXIS2PLACEMENT3D(#20,$,$);
+#22=IFCLOCALPLACEMENT(#12,#21);
+#23=IFCCARTESIANPOINT((2500.,-100.));
+#24=IFCAXIS2PLACEMENT2D(#23,$);
+#25=IFCRECTANGLEPROFILEDEF(.AREA.,$,#24,5000.,200.);
+#26=IFCDIRECTION((0.,0.,1.));
+#27=IFCEXTRUDEDAREASOLID(#25,#11,#26,2700.);
+#28=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#27));
+#29=IFCPOLYLINE((#10,#30));
+#30=IFCCARTESIANPOINT((5000.,0.));
+#31=IFCSHAPEREPRESENTATION($,'Axis','Curve2D',(#29));
+#32=IFCPRODUCTDEFINITIONSHAPE($,$,(#31,#28));
+#33=IFCWALL('w1',$,'Basic Wall',$,$,#22,#32,$,$);
+#40=IFCCARTESIANPOINT((6000.,2000.,0.));
+#41=IFCDIRECTION((0.,1.,0.));
+#42=IFCAXIS2PLACEMENT3D(#40,#26,#41);
+#43=IFCLOCALPLACEMENT(#12,#42);
+#44=IFCCARTESIANPOINT((1500.,100.));
+#45=IFCAXIS2PLACEMENT2D(#44,$);
+#46=IFCRECTANGLEPROFILEDEF(.AREA.,$,#45,3000.,200.);
+#47=IFCEXTRUDEDAREASOLID(#46,#11,#26,2700.);
+#48=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#47));
+#49=IFCPRODUCTDEFINITIONSHAPE($,$,(#48));
+#50=IFCWALL('w2',$,'Basic Wall',$,$,#43,#49,$,$);
+#60=IFCRELCONTAINEDINSPATIALSTRUCTURE('r',$,$,$,(#33,#50),#13);
+ENDSEC;
+END-ISO-10303-21;`;
+  const r = importIfc(text, { ppmFor: () => 100 });
+  assert.equal(r.levels.length, 1);
+  assert.equal(r.levels[0].name, 'Level 1');
+  assert.equal(r.settings.wallHeight, 2.7);
+  const [a, b] = r.levels[0].walls;
+  assert.ok(near(a.thickness, 20, 0.01) && near(b.thickness, 20, 0.01), 'both 200 mm thick');
+  // Wall 1 runs east along y = 1.9 m (its centre, 100 mm in from the axis), x 1 to 6 m outside to outside; wall 2 runs north at x = 5.9 m.
+  // They meet where their centre lines cross.
+  const ends = [[a.x1, a.y1], [a.x2, a.y2]], ends2 = [[b.x1, b.y1], [b.x2, b.y2]];
+  const shared = ends.find((p) => ends2.some((q) => near(p[0], q[0], 0.5) && near(p[1], q[1], 0.5)));
+  assert.ok(shared, 'the corner is joined');
+  assert.ok(near(Math.hypot(a.x2 - a.x1, a.y2 - a.y1), 480, 1), 'wall 1: 4.8 m of centre line, drawn 5 m long with its squared-off ends');
+});

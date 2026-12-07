@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import PlanEditor from './components/PlanEditor.jsx';
 import Viewer3DView from './components/Viewer3DView.jsx';
 import * as engine from './lib/engine.js';
-import { pickPlanFile, pickProjectFile, planToCanvas, imageToCanvas, loadImageUrl, saveFile, savePdf, isElectron, writeProject, canQuickSave } from './lib/files.js';
+import { pickPlanFile, pickProjectFile, pickIfcFile, planToCanvas, imageToCanvas, loadImageUrl, saveFile, savePdf, isElectron, writeProject, canQuickSave } from './lib/files.js';
 import { buildSheets, PAPERS, SCALES } from './lib/printplan.js';
 import { buildSchedules, scheduleHtml, scheduleXlsx } from './lib/schedule.js';
 import { newId } from './detection/core.js';
@@ -15,6 +15,7 @@ import { roomParts } from './lib/roomtools.js';
 import { fitFloor, transformFloor, thenTransform, wallBox } from './lib/align.js';
 import { buildModel } from './lib/bim.js';
 import { writeIfc } from './lib/ifc.js';
+import { importIfc } from './lib/ifcimport.js';
 import { levelsToMetres, levelsFromMetres, roomsToMetres, roomsFromMetres } from './lib/projectfile.js';
 import { FLOOR_FINISHES, WALL_PAINTS, DEFAULT_WALL, floorFinish, FACADES, DEFAULT_FACADE, facadeFinish, FRAME_COLORS, ROOF_COLORS } from './lib/finishes.js';
 import { drawFinish } from './lib/textures.js';
@@ -527,12 +528,8 @@ export default function App() {
     setUserTemplates(list);
   };
 
-  const openProject = useCallback(async () => {
-    try {
-      const picked = await pickProjectFile();
-      if (!picked) return;
-      const p = JSON.parse(picked.text);
-      if (p.app !== 'plan3d') throw new Error('Not a Plan3D project file');
+  /** Show a project (as saved in a .plan3d file, or made from an IFC model). path: the file to save back to, if any. */
+  const loadProject = useCallback(async (p, path) => {
       setBusy('Opening project…');
       if (p.mode === 'drawing') {
         if (!(p.page?.w > 0 && p.page?.h > 0)) throw new Error('Drawing has no page size');
@@ -562,14 +559,45 @@ export default function App() {
       setSettings({ ...DEFAULT_SETTINGS, ...p.settings });
       setRoomNameList(metric ? roomsFromMetres(p.roomNames || [], p.ppm) : p.roomNames || []);
       setSelection([]);
-      setProjectPath(picked.path);
-      markSaved.current = true;
+      setProjectPath(path);
+      markSaved.current = !!path; // a model read from IFC has not been saved as a project yet
       setBusy('');
+  }, [loadCanvas, startDrawing, notify, resetLevels, updateModels]);
+
+  const openProject = useCallback(async () => {
+    try {
+      const picked = await pickProjectFile();
+      if (!picked) return;
+      const p = JSON.parse(picked.text);
+      if (p.app !== 'plan3d') throw new Error('Not a Plan3D project file');
+      await loadProject(p, picked.path);
     } catch (e) {
       setBusy('');
       notify('Could not open project: ' + e.message);
     }
-  }, [loadCanvas, startDrawing, notify, resetLevels, updateModels]);
+  }, [loadProject, notify]);
+
+  /** Read an IFC model (from Revit, ArchiCAD and others) into a new drawing: storeys, walls, doors, windows, rooms. */
+  const openIfcModel = useCallback(async (file) => {
+    try {
+      const picked = file || await pickIfcFile();
+      if (!picked) return;
+      setBusy('Reading IFC model…');
+      await new Promise((r) => setTimeout(r, 30)); // let the busy note show
+      const r = importIfc(picked.text, { ppmFor: (w, h) => drawingScale(w, h) });
+      const name = picked.name.replace(/\.ifc$/i, '') || r.name;
+      await loadProject({ app: 'plan3d', mode: 'drawing', name, page: r.page, ppm: r.ppm, calibrated: true, levels: r.levels, settings: r.settings, roomNames: r.roomNames }, null);
+      setPlanName(name);
+      const c = r.counts;
+      notify(`Read ${name}: ${c.storeys} ${c.storeys === 1 ? 'floor' : 'floors'}, ${c.walls} walls, ${c.doors} doors, ${c.windows} windows, ${c.rooms} named rooms${c.stairs ? `, ${c.stairs} stairs` : ''}.`
+        + (c.skipped ? ` ${c.skipped} ${c.skipped === 1 ? 'part was' : 'parts were'} left out (gables, parapets, or shapes it could not read).` : '')
+        + ' Floors and roofs are made from the walls; check them and save it as a project.');
+    } catch (e) {
+      console.error(e);
+      setBusy('');
+      notify('Could not read the IFC model: ' + e.message);
+    }
+  }, [loadProject, notify]);
 
   /** Add one of your own 3D models (a .glb, or a .gltf with everything in it) to the project, ready to place. */
   const importModelFile = useCallback(async (file) => {
@@ -863,6 +891,7 @@ export default function App() {
       if (ch === 'new-drawing') setAskNewDrawing(true);
       if (ch === 'open') openPlan();
       if (ch === 'open-project') openProject();
+      if (ch === 'open-ifc') openIfcModel();
       if (ch === 'save-project') saveSoon();
       if (ch === 'save-project-as') saveSoon(true);
       // Closing with unsaved changes and the user chose Save: close once it is saved (not if the save was cancelled).
@@ -881,6 +910,7 @@ export default function App() {
     const f = e.dataTransfer.files[0];
     if (!f) return;
     if (/\.plan3d$/i.test(f.name)) return notify('Use “Open project” for .plan3d files.');
+    if (/\.ifc$/i.test(f.name)) return openIfcModel({ name: f.name, text: await f.text() });
     openPlan({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
   };
 
@@ -1357,8 +1387,9 @@ export default function App() {
                   <button className="primary big" onClick={() => openPlan()}>Open floor plan…</button>
                   <button className="big" onClick={() => setAskNewDrawing(true)}>Draw a new plan…</button>
                   <button className="big" onClick={openSample}>Try the sample plan</button>
+                  <button className="big" onClick={() => openIfcModel()} title="A BIM model from Revit, ArchiCAD, BricsCAD or Plan3D: its floors, walls, doors, windows and room names">Open an IFC model…</button>
                 </div>
-                <p className="muted small">PNG · JPG · BMP · WEBP · PDF (first page). You can also drop a file here.</p>
+                <p className="muted small">PNG · JPG · BMP · WEBP · PDF (first page) · IFC. You can also drop a file here.</p>
                 <ol className="steps">
                   <li><b>Open</b> a plan. Detection runs automatically.</li>
                   <li><b>Fix</b> anything it missed with the Wall, Door and Window tools.</li>

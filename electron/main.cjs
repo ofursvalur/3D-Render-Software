@@ -61,6 +61,7 @@ function createWindow() {
         { label: 'New drawing…', accelerator: 'CmdOrCtrl+N', click: send('new-drawing') },
         { label: 'Open floor plan…', accelerator: 'CmdOrCtrl+O', click: send('open') },
         { label: 'Open project…', accelerator: 'CmdOrCtrl+Shift+O', click: send('open-project') },
+        { label: 'Open IFC model…', click: send('open-ifc') },
         { label: 'Save project', accelerator: 'CmdOrCtrl+S', click: send('save-project') },
         { label: 'Save project as…', accelerator: 'CmdOrCtrl+Shift+S', click: send('save-project-as') },
         { type: 'separator' },
@@ -100,6 +101,18 @@ ipcMain.handle('open-project', async () => {
   const p = r.filePaths[0];
   projectFiles.add(path.resolve(p));
   return { text: await fs.readFile(p, 'utf8'), path: p };
+});
+
+// An IFC model to turn into a drawing: read as text (IFC files are STEP text).
+ipcMain.handle('open-ifc', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Open IFC model',
+    properties: ['openFile'],
+    filters: [{ name: 'IFC model', extensions: ['ifc'] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const p = r.filePaths[0];
+  return { name: path.basename(p), text: await fs.readFile(p, 'utf8') };
 });
 
 ipcMain.on('set-unsaved', (_e, v) => { unsaved = !!v; });
