@@ -19,6 +19,7 @@ import { buildSiteItem } from './site3d.js';
 import { placeModel } from './usermodels3d.js';
 import { stairLayout, stairOptions } from './stairs.js';
 import { openingStyle, openingHeights } from './openings.js';
+import { sunDirection } from './sun.js';
 import { modelName } from './usermodels.js';
 import { roofPlan, roofFaces, roofTrim } from './roof.js';
 import { finishTexture, skyTexture } from './textures.js';
@@ -677,7 +678,16 @@ export class Viewer3D {
     sc.left = -r; sc.right = r; sc.top = r; sc.bottom = -r; sc.near = 0.5; sc.far = r * 6;
     sc.updateProjectionMatrix();
     this.sun.target.position.copy(allCenter);
-    this.sun.position.copy(allCenter).add(new THREE.Vector3(r * 0.8, r * 1.8, r * 0.6));
+    // The sun: from a place, date and time when set (shadow studies), otherwise from the front left.
+    if (settings.sun?.on) {
+      const d = sunDirection(settings.sun);
+      this.sun.position.copy(allCenter).add(new THREE.Vector3(d.x, d.y, d.z).multiplyScalar(r * 2.2));
+      // A low sun throws long shadows: cover more ground (up to four times as far).
+      const reach = r * Math.min(4, 1 + 0.5 / Math.tan(Math.max(2, d.altitude) * Math.PI / 180));
+      sc.left = -reach; sc.right = reach; sc.top = reach; sc.bottom = -reach;
+      sc.far = r * 2.2 + reach * 2;
+      sc.updateProjectionMatrix();
+    } else this.sun.position.copy(allCenter).add(new THREE.Vector3(r * 0.8, r * 1.8, r * 0.6));
     if (firstBuild || m.refit) this.resetView();
   }
 

@@ -18,6 +18,7 @@ import { levelsToMetres, levelsFromMetres, roomsToMetres, roomsFromMetres } from
 import { FLOOR_FINISHES, WALL_PAINTS, DEFAULT_WALL, floorFinish, FACADES, DEFAULT_FACADE, facadeFinish, FRAME_COLORS, ROOF_COLORS } from './lib/finishes.js';
 import { drawFinish } from './lib/textures.js';
 import { STAIR_SHAPES, STAIR_STYLES, stairOptions } from './lib/stairs.js';
+import { sunDirection, describeSun } from './lib/sun.js';
 import { DOOR_STYLES, WINDOW_STYLES, openingStyle, openingHeights } from './lib/openings.js';
 import { setUserModels, toBase64, fromBase64, modelHeight } from './lib/usermodels.js';
 import { readModel, dropModelsExcept } from './lib/usermodels3d.js';
@@ -1192,6 +1193,7 @@ export default function App() {
                     ))}
                   </div>
                 </div>
+                <SunPanel sun={settings.sun} onChange={(patch) => setSettings((st) => ({ ...st, sun: { lat: 64.1, month: 6, day: 21, hour: 14, north: 0, ...st.sun, ...patch } }))} />
                 <FacadePicker label="Outside walls" value={settings.facade || DEFAULT_FACADE} onPick={(id) => setSettings((st) => ({ ...st, facade: id || DEFAULT_FACADE }))}
                   help="Select outer walls to give them a finish of their own." />
                 <div className="field"><span>Window and door frames</span>
@@ -1509,6 +1511,36 @@ function Slider({ label, value, min, max, step, onChange, fmt = (v) => v, auto, 
       </span>
       <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(parseFloat(e.target.value))} />
     </label>
+  );
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** Sun for shadow studies: place, date, time and where north is on the plan. */
+function SunPanel({ sun, onChange }) {
+  const on = !!sun?.on;
+  const s = { lat: 64.1, month: 6, day: 21, hour: 14, north: 0, ...sun };
+  const d = on ? sunDirection(s) : null;
+  const hh = (h) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.round((h % 1) * 60)).padStart(2, '0')}`;
+  return (
+    <>
+      <label className="check"><input type="checkbox" checked={on} onChange={(e) => onChange({ on: e.target.checked })} /> Sun at a date and time (shadow study)</label>
+      {on && (
+        <>
+          <NumField label="Latitude (° north; south is negative)" value={s.lat} step={0.5} min={-90} onCommit={(v) => onChange({ lat: Math.max(-89, Math.min(89, v)) })} />
+          <div className="field"><span>Date</span>
+            <div className="seg full">
+              <select value={s.month} onChange={(e) => onChange({ month: +e.target.value, day: Math.min(s.day, [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][+e.target.value - 1]) })}>
+                {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
+              </select>
+              <input type="number" min={1} max={31} value={s.day} style={{ width: '4em' }} onChange={(e) => onChange({ day: Math.max(1, Math.min(31, parseInt(e.target.value, 10) || 1)) })} />
+            </div>
+          </div>
+          <Slider label="Time (sun time)" value={s.hour} min={0} max={24} step={0.25} fmt={hh} onChange={(v) => onChange({ hour: v })} />
+          <NumField label="North on the plan (° clockwise from up)" value={s.north} step={5} min={-360} onCommit={(v) => onChange({ north: ((v % 360) + 360) % 360 })} />
+          <p className="muted small">Sun {describeSun(d.altitude, d.azimuth)}. Sun time: noon is when the sun is highest.</p>
+        </>
+      )}
+    </>
   );
 }
 
