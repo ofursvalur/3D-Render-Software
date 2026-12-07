@@ -6,7 +6,7 @@ import { pickPlanFile, pickProjectFile, planToCanvas, imageToCanvas, loadImageUr
 import { buildSheets, PAPERS, SCALES } from './lib/printplan.js';
 import { newId } from './detection/core.js';
 import { roomColor, fmtArea, len, drawingScale, resizeWall, openingSpan, placeOpening, sideName, classifyWalls, findGaps, closeGaps } from './lib/geometry.js';
-import { newLevel, levelName, floorAbove, storeyHeight } from './lib/levels.js';
+import { newLevel, levelName, floorAbove, levelWallHeight, levelElevations } from './lib/levels.js';
 import { FURNITURE, FURNITURE_TYPES, rotateItem } from './lib/furniture.js';
 import { TEMPLATES, WALL_DEFAULTS, templatePage, buildTemplate } from './lib/templates.js';
 import { selKey, selSet, selectAll, moveParts, rotateParts, copyParts, pasteParts, deleteParts } from './lib/selection.js';
@@ -336,6 +336,8 @@ export default function App() {
     setSelection([]);
   };
   const renameFloor = (name) => setLevels(levels.map((l, i) => (i === li ? { ...l, name } : l)));
+  /** This floor's own wall height (null: the building's). */
+  const setFloorWallHeight = (h) => setLevels(levels.map((l, i) => (i === li ? { ...l, wallHeight: h > 0 ? h : undefined } : l)));
   const goFloor = (i) => { setLevel(i); setSelection([]); };
 
   // ------------------------------------------------------------ a floor's own plan (an upper floor scanned on its own)
@@ -411,13 +413,13 @@ export default function App() {
   // ------------------------------------------------------------ 3D model
   const model = useMemo(() => {
     if (!plan) return null;
-    const H = storeyHeight(settings);
+    const elev = levelElevations(levels, settings);
     let shown = shown3d ? [...levels.keys()].filter((i) => shown3d.includes(levels[i].id)) : [...levels.keys()].slice(0, li + 1);
     if (!shown.length) shown = [li];
     return {
       levels: shown.map((i) => ({
         ...levels[i], rooms: roomsAll[i]?.rooms || [], labels: roomsAll[i]?.labels || null, roomNames: roomNamesAll[i] || {}, roomFinish: roomInfoAll[i] || {},
-        index: i, elevation: i * H, below: levels[i - 1] || null, top: i === levels.length - 1,
+        index: i, elevation: elev[i], wallH: levelWallHeight(levels[i], settings), below: levels[i - 1] || null, top: i === levels.length - 1,
       })),
       // Room labels go on the floor being edited, or on the top floor shown when that one is hidden.
       active: shown.includes(li) ? shown.indexOf(li) : shown.length - 1, width: plan.width, height: plan.height, ppm, image: plan, settings, refit: false,
@@ -448,7 +450,7 @@ export default function App() {
   const baseName = (planName || 'floorplan').replace(/\.[^.]+$/, '');
 
   // underlay: a floor's own plan image (an upper floor scanned separately), kept in the project but not in templates.
-  const plainLevels = (withImages = true) => levels.map(({ name, walls, openings, items, underlay }) => ({ name, walls, openings, items, ...(withImages && underlay ? { underlay } : {}) }));
+  const plainLevels = (withImages = true) => levels.map(({ name, walls, openings, items, underlay, wallHeight }) => ({ name, walls, openings, items, ...(wallHeight > 0 ? { wallHeight } : {}), ...(withImages && underlay ? { underlay } : {}) }));
 
   /** Save the project: to the same file as before (quick save), or, the first time or with asNew, where the user chooses. */
   const saveProject = useCallback(async (asNew = false) => {
@@ -548,7 +550,7 @@ export default function App() {
       dropModelsExcept(models.map((m) => m.id));
       updateModels(models);
       if (failed.length) setTimeout(() => notify(`Could not read ${failed.length === 1 ? 'the 3D model' : 'these 3D models'} ${failed.join(', ')}; ${failed.length === 1 ? 'it shows' : 'they show'} as a grey box.`), 0);
-      resetLevels(lv.map((l, i) => ({ ...newLevel(l.name || levelName(i), l.walls || [], l.openings || [], l.items || []), ...(l.underlay?.src ? { underlay: l.underlay } : {}) })));
+      resetLevels(lv.map((l, i) => ({ ...newLevel(l.name || levelName(i), l.walls || [], l.openings || [], l.items || []), ...(l.underlay?.src ? { underlay: l.underlay } : {}), ...(l.wallHeight > 0 ? { wallHeight: l.wallHeight } : {}) })));
       if (p.thickness?.exterior > 0 && p.thickness?.interior > 0) setThickM(p.thickness);
       setPpm(p.ppm);
       setCalibrated(!!p.calibrated);
@@ -927,6 +929,10 @@ export default function App() {
                   <input type="text" key={doc.id} defaultValue={doc.name} onBlur={(e) => e.target.value.trim() && e.target.value.trim() !== doc.name && renameFloor(e.target.value.trim())}
                     onKeyDown={(e) => e.key === 'Enter' && e.target.blur()} />
                 </label>
+                <NumField label="Wall height of this floor (m)" value={+levelWallHeight(levels[li], settings).toFixed(3)} step={0.05} min={0.3} onCommit={(m) => setFloorWallHeight(m)} />
+                {levels[li]?.wallHeight > 0
+                  ? <button className="wide" onClick={() => setFloorWallHeight(null)}>Use the building's wall height ({settings.wallHeight.toFixed(2)} m)</button>
+                  : levels.length > 1 && <p className="muted small">Floors can have their own wall height, such as a tall ground floor; the floors above move up with it.</p>}
                 <button className="wide" onClick={addFloor} title="New floor straight above this one, starting with its outer walls">＋ Add floor above</button>
                 {li > 0 && (
                   <button className="wide" onClick={importFloorPlan} disabled={!!busy}

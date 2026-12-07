@@ -79,3 +79,27 @@ test('IFC: L stairs are a quarter-turn stair made of two flights and a landing',
   const shapeRep = text.split('\n').find((l) => l.startsWith(`${rep}=`));
   assert.ok(shapeRep, 'stair has a shape');
 });
+
+test('floors with their own wall height: the floors above move up, stairs rise to them', async () => {
+  const { levelElevations, levelWallHeight } = await import('../src/lib/levels.js');
+  const settings = { wallHeight: 2.6, doorHeight: 2.1, sillHeight: 0.9, windowTop: 2.1 };
+  const levels = [{ wallHeight: 3.5 }, {}, {}];
+  assert.deepEqual(levelElevations(levels, settings).map((z) => +z.toFixed(3)), [0, 3.75, 6.6]);
+  assert.equal(levelWallHeight(levels[1], settings), 2.6);
+  const PPM = 20;
+  const walls = (p) => [
+    { id: `a${p}`, x1: 50, y1: 50, x2: 350, y2: 50, thickness: 10, extendEnds: true, kind: 'exterior' },
+    { id: `b${p}`, x1: 350, y1: 50, x2: 350, y2: 250, thickness: 10, extendEnds: true, kind: 'exterior' },
+    { id: `c${p}`, x1: 350, y1: 250, x2: 50, y2: 250, thickness: 10, extendEnds: true, kind: 'exterior' },
+    { id: `d${p}`, x1: 50, y1: 250, x2: 50, y2: 50, thickness: 10, extendEnds: true, kind: 'exterior' },
+  ];
+  const st = { id: 's', type: 'stairs', x: 200, y: 150, w: 1 * PPM, d: 4 * PPM, rot: 0 };
+  const lv = [{ id: 'g', name: 'Ground floor', walls: walls('g'), openings: [], items: [st], wallHeight: 3.5 }, { id: 'f', name: 'Floor 1', walls: walls('f'), openings: [], items: [] }];
+  const rooms = lv.map((l) => computeRooms(l.walls, [], 400, 300, { minArea: 100 }));
+  const m = buildModel({ name: 't', levels: lv, rooms, settings, ppm: PPM, width: 400, height: 300 });
+  assert.equal(m.storeys[0].wallHeight, 3.5);
+  assert.equal(m.storeys[1].elevation, 3.75);
+  assert.ok(m.storeys[0].walls.every((w) => w.height === 3.5));
+  const f = m.storeys[0].items[0].stair.flights[0];
+  assert.ok(Math.abs(f.risers * f.rise - 3.75) < 1e-9, 'the stairs rise to the floor above');
+});

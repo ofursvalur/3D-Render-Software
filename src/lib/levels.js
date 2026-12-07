@@ -5,6 +5,17 @@ import { openingSpan, classifyWalls } from './geometry.js';
 export const SLAB = 0.25;
 export const storeyHeight = (settings) => settings.wallHeight + SLAB;
 
+/** A floor's wall height: its own (lv.wallHeight, metres) or the building's. */
+export const levelWallHeight = (lv, settings) => (lv?.wallHeight > 0 ? lv.wallHeight : settings.wallHeight);
+
+/** Height of each floor's floor above the ground floor's: the walls and slab of every floor below it. */
+export function levelElevations(levels, settings) {
+  const out = [];
+  let z = 0;
+  for (const lv of levels) { out.push(z); z += levelWallHeight(lv, settings) + SLAB; }
+  return out;
+}
+
 export const newLevel = (name, walls = [], openings = [], items = []) => ({ id: newId('L'), name, walls, openings, items });
 
 /** Name for the floor at index i: Ground floor, Floor 1, Floor 2… */

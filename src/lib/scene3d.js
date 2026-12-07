@@ -331,8 +331,7 @@ export class Viewer3D {
     if (!m || !m.levels?.length) return;
     const { width, height, ppm, image, settings } = m;
     const S = 1 / ppm;
-    const H = settings.wallHeight;
-    const storey = H + SLAB;
+    const H0 = settings.wallHeight;
     const toX = (px) => px * S;
     const toZ = (py) => py * S;
 
@@ -403,6 +402,9 @@ export class Viewer3D {
       group.position.y = lv.elevation || 0;
       // Upper floors: walls run down through the floor slab so the storeys meet without a gap.
       const k = lv.index ?? li; // which storey this is (0 = ground floor)
+      // This floor's wall height (floors can have their own) and floor-to-floor height.
+      const H = lv.wallH > 0 ? lv.wallH : H0;
+      const storey = H + SLAB;
       const base = k ? -SLAB : 0;
 
       const wallGroup = new THREE.Group();

@@ -5,7 +5,7 @@
 // with (ox, oy) the plan's lower-left corner of everything drawn, so the model sits near the origin.
 
 import { doorSwing } from './geometry.js';
-import { SLAB, storeyHeight } from './levels.js';
+import { SLAB, levelWallHeight, levelElevations } from './levels.js';
 import { userModel, modelName, modelHeight } from './usermodels.js';
 import { stairLayout, stairOptions } from './stairs.js';
 import { openingHeights, openingStyle, openingName } from './openings.js';
@@ -96,12 +96,13 @@ export function buildModel(project) {
   }
   if (!Number.isFinite(ox)) { ox = 0; oy = height || 0; }
   const P = (x, y) => [(x - ox) * S, (oy - y) * S];
-  const H = settings.wallHeight;
-  const SH = storeyHeight(settings);
+  const elevations = levelElevations(levels, settings);
 
   const storeys = levels.map((lv, k) => {
+    // This floor's wall height (floors can have their own) and floor-to-floor height.
+    const H = levelWallHeight(lv, settings), SH = H + SLAB;
     const walls = [];
-    for (const run of wallRuns(lv.walls, lv.openings)) walls.push(...runToWalls(run, P, S, settings));
+    for (const run of wallRuns(lv.walls, lv.openings)) walls.push(...runToWalls(run, P, S, { ...settings, wallHeight: H }));
     for (const w of walls) if (w.external) w.finish = facadeFinish(w.facade || settings.facade).name;
 
     // Rooms with their outlines.
@@ -184,13 +185,14 @@ export function buildModel(project) {
     }
 
     // Storeys are known by their position (floor ids change between sessions), so exports keep the same ids.
-    return { id: `L${k}`, name: lv.name, index: k, elevation: k * SH, height: SH, wallHeight: H, walls, spaces, slab, items, railings };
+    return { id: `L${k}`, name: lv.name, index: k, elevation: elevations[k], height: SH, wallHeight: H, walls, spaces, slab, items, railings };
   });
 
   // Roof over the top floor.
   let roof = null;
   if (settings.roof && settings.roof !== 'none' && levels.length) {
     const top = levels[levels.length - 1];
+    const H = levelWallHeight(top, settings);
     const parapet = settings.roof === 'flat' && settings.roofEdge === 'parapet';
     const rp = roofPlan(top.walls, top.openings, ppm, { kind: settings.roof, pitch: settings.roofPitch, overhang: parapet ? 0 : settings.roofOverhang,
       cover: (top.items || []).filter((it) => it.type === 'landing' || it.type === 'column') });
