@@ -17,6 +17,7 @@ import { writeIfc } from './lib/ifc.js';
 import { levelsToMetres, levelsFromMetres, roomsToMetres, roomsFromMetres } from './lib/projectfile.js';
 import { FLOOR_FINISHES, WALL_PAINTS, DEFAULT_WALL, floorFinish, FACADES, DEFAULT_FACADE, facadeFinish, FRAME_COLORS, ROOF_COLORS } from './lib/finishes.js';
 import { drawFinish } from './lib/textures.js';
+import { STAIR_SHAPES, STAIR_STYLES, stairOptions } from './lib/stairs.js';
 import { setUserModels, toBase64, fromBase64, modelHeight } from './lib/usermodels.js';
 import { readModel, dropModelsExcept } from './lib/usermodels3d.js';
 
@@ -1042,6 +1043,25 @@ export default function App() {
                     <div className="row"><b>{FURNITURE[selItem.type]?.icon} {selModel ? selModel.name : selItem.type === 'model' ? 'Missing 3D model' : FURNITURE[selItem.type]?.name || selItem.type}</b></div>
                     {selItem.type === 'column' && <FacadePicker label="Finish" value={selItem.facade || 'boards-dark'} onPick={(id) => updateItem((x) => ({ ...x, facade: id || 'boards-dark' }))} />}
                     {FURNITURE[selItem.type]?.site && <p className="muted small">{selItem.type === 'tree' || selItem.type === 'conifer' ? 'Width and depth set the crown; the tree is about 1.4 times (conifer 2.5 times) as tall as it is wide.' : 'Outside item: it shows in 3D and in renders.'}</p>}
+                    {selItem.type === 'stairs' && (() => {
+                      const o = stairOptions(selItem);
+                      const seg = (label, list, value, key) => (
+                        <div className="field"><span>{label}</span>
+                          <div className="seg full">
+                            {list.map((x) => <button key={x.id} className={value === x.id ? 'active' : ''} onClick={() => updateItem((it) => ({ ...it, [key]: x.id }))}>{x.name}</button>)}
+                          </div>
+                        </div>
+                      );
+                      return (
+                        <>
+                          {seg('Shape', STAIR_SHAPES, o.shape, 'shape')}
+                          {o.shape !== 'straight' && seg('Turns', [{ id: 'right', name: 'Right' }, { id: 'left', name: 'Left' }], o.turn, 'turn')}
+                          {seg('Style', STAIR_STYLES, o.style, 'style')}
+                          {o.shape !== 'straight' && <NumField label="Flight width (m)" value={o.flightW} step={0.05} min={0.6} onCommit={(m) => updateItem((it) => ({ ...it, flightW: m }))} />}
+                          <p className="muted small">{o.shape === 'straight' ? 'You go up from the front (the end without the arrow) to the back.' : o.shape === 'L' ? 'Up one side, a landing in the corner, then across the back. Width and depth are the whole stairs.' : 'Up one side, a landing across the back, then up the other side back towards the front. Make it at least two flights wide.'} The stairs rise one floor and cut an opening in the floor above.</p>
+                        </>
+                      );
+                    })()}
                     {selItem.type === 'landing' && <p className="muted small">On an upper floor it is a balcony or gallery at floor level, with a railing along every edge that is not against a wall, another balcony or the top of stairs. Put several side by side for a long gallery. On the ground floor it is a terrace.</p>}
                     {selItem.type === 'model' ? (
                       <>

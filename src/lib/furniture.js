@@ -1,4 +1,5 @@
 import { newId } from '../detection/core.js';
+import { itemStairs } from './stairs.js';
 
 /**
  * Furniture and stairs that can be placed on a plan.
@@ -118,13 +119,26 @@ export function fromLocal(it, lx, ly) {
 }
 
 /**
- * The railing around the opening that stairs from the floor below make in this floor: along the left,
- * front (the bottom of the flight) and right sides, not the back where you step off. Sides that run
+ * The railing around the opening that stairs from the floor below make in this floor: round it, except
+ * along the edge where you step off (the back of straight stairs). Sides that run
  * along a wall of this floor need none. Returns [{ x1, y1, x2, y2 }] in plan px.
  */
 export function stairRails(st, walls, ppm) {
   const hw = st.w / 2, hd = st.d / 2;
-  const sides = [[[-hw, -hd], [-hw, hd]], [[-hw, hd], [hw, hd]], [[hw, hd], [hw, -hd]]];
+  // Round the footprint, leaving out the edge where you step off at the top (the back of straight stairs).
+  const [e1, e2] = itemStairs(st, ppm).exit;
+  const sides = [];
+  for (const [a, b] of [[[-hw, -hd], [-hw, hd]], [[-hw, hd], [hw, hd]], [[hw, hd], [hw, -hd]], [[hw, -hd], [-hw, -hd]]]) {
+    const ux = Math.sign(b[0] - a[0]), uy = Math.sign(b[1] - a[1]);
+    const on = (p) => Math.abs((p[0] - a[0]) * uy - (p[1] - a[1]) * ux) < 1e-6;
+    if (!on(e1) || !on(e2)) { sides.push([a, b]); continue; }
+    const L = Math.abs(b[0] - a[0]) + Math.abs(b[1] - a[1]);
+    const t = (p) => (p[0] - a[0]) * ux + (p[1] - a[1]) * uy;
+    const t1 = Math.max(0, Math.min(t(e1), t(e2))), t2 = Math.min(L, Math.max(t(e1), t(e2)));
+    const at = (v) => [a[0] + ux * v, a[1] + uy * v];
+    if (t1 > 1e-6) sides.push([a, at(t1)]);
+    if (L - t2 > 1e-6) sides.push([at(t2), b]);
+  }
   const out = [];
   for (const [a, b] of sides) {
     const [x1, y1] = fromLocal(st, ...a), [x2, y2] = fromLocal(st, ...b);
@@ -175,7 +189,15 @@ export function balconyRails(it, walls, other, stairsBelow, ppm) {
       })) return true;
       if (other.some((o) => o !== it && insideItem(o, px, py))) return true;
       // The top of a flight from below: the back strip of the stairs.
-      return stairsBelow.some((st) => { if (!insideItem(st, px, py)) return false; const [, ly] = toLocal(st, px, py); return ly < -st.d / 2 + 0.6 * ppm; });
+      return stairsBelow.some((st) => {
+        if (!insideItem(st, px, py)) return false;
+        const [lx, ly] = toLocal(st, px, py);
+        const [[ax, ay], [bx, by]] = itemStairs(st, ppm).exit;
+        // Near the edge you step off at: within 0.6 m of it, alongside it.
+        const L = Math.hypot(bx - ax, by - ay) || 1, ux = (bx - ax) / L, uy = (by - ay) / L;
+        const along = (lx - ax) * ux + (ly - ay) * uy, across = Math.abs(-(lx - ax) * uy + (ly - ay) * ux);
+        return along >= -0.05 * ppm && along <= L + 0.05 * ppm && across < 0.6 * ppm;
+      });
     };
     const n = Math.max(2, Math.ceil(L / step));
     let start = null;

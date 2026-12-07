@@ -2,6 +2,7 @@ import { useEffect, useRef, useCallback } from 'react';
 import { newId } from '../detection/core.js';
 import { hitTest, snapPoint, snapDraw, snapToGrid, axisLock, cutOpening, roomWalls, parseTyped, roomColor, fmtArea, fmtLen } from '../lib/geometry.js';
 import { userModel, modelName } from '../lib/usermodels.js';
+import { itemStairs, treadLines, flightCorners } from '../lib/stairs.js';
 import { FURNITURE, newItem, hitItem, snapItem, snapToWalls, stairRails, balconyRails, arrivesInside, isSite } from '../lib/furniture.js';
 import { doorSwing } from '../lib/geometry.js';
 import { selSet, selKey, boxSelect, moveParts } from '../lib/selection.js';
@@ -116,7 +117,7 @@ export default function PlanEditor({
       ctx.globalAlpha = 0.45;
       for (const w of p.below.walls) strokeSeg(w, 'rgba(120,130,145,0.35)', null);
       ctx.setLineDash([5 * px, 4 * px]);
-      for (const it of p.below.items || []) if (it.type === 'stairs') drawItem(ctx, it, px, false, false);
+      for (const it of p.below.items || []) if (it.type === 'stairs') drawItem(ctx, it, px, false, false, p.ppm);
       ctx.restore();
       // The railing round each stair opening on this floor.
       ctx.save();
@@ -653,12 +654,27 @@ function drawItem(ctx, it, px, selected, hovered, ppm = 50) {
     const a = Math.min(w, d) * 0.2;
     ctx.rect(x0 + a, y0 + a, w - 2 * a, d - a);
   } else if (t === 'stairs') {
-    const n = Math.max(3, Math.round(d / (w * 0.28)));
-    for (let i = 1; i < n; i++) line(x0, y0 + (d * i) / n, x0 + w, y0 + (d * i) / n);
-    // Arrow pointing up the stairs, towards the back.
-    line(0, y0 + d * 0.9, 0, y0 + d * 0.12);
-    line(-w * 0.15, y0 + d * 0.22, 0, y0 + d * 0.12);
-    line(w * 0.15, y0 + d * 0.22, 0, y0 + d * 0.12);
+    // Flights with their treads, landings, and the walking line with an arrow at the top.
+    const lay = itemStairs(it, ppm);
+    for (const f of lay.flights) {
+      const c = flightCorners(f);
+      ctx.moveTo(...c[0]); for (const q of c.slice(1)) ctx.lineTo(...q); ctx.closePath();
+      for (const [a, b] of treadLines(f)) line(a[0], a[1], b[0], b[1]);
+    }
+    for (const l of lay.landings) ctx.rect(l.x0, l.y0, l.x1 - l.x0, l.y1 - l.y0);
+    const wl = lay.walk;
+    const inset = Math.min(w, d) * 0.08;
+    // Start a little inside the bottom edge, end a little before the top edge.
+    const [sx, sy] = wl[0], [nx, ny] = wl[1];
+    const sl = Math.hypot(nx - sx, ny - sy) || 1;
+    ctx.moveTo(sx + ((nx - sx) / sl) * inset, sy + ((ny - sy) / sl) * inset);
+    for (const q of wl.slice(1, -1)) ctx.lineTo(...q);
+    const [ex, ey] = wl[wl.length - 1], [qx, qy] = wl[wl.length - 2];
+    const el = Math.hypot(ex - qx, ey - qy) || 1, ux = (ex - qx) / el, uy = (ey - qy) / el;
+    const tx = ex - ux * inset, ty = ey - uy * inset, ah = Math.min(w, d) * 0.15;
+    ctx.lineTo(tx, ty);
+    line(tx - ux * ah - uy * ah, ty - uy * ah + ux * ah, tx, ty);
+    line(tx - ux * ah + uy * ah, ty - uy * ah - ux * ah, tx, ty);
   } else if (t === 'bathtub' || t === 'sink' || t === 'table' || t === 'desk') {
     const m = Math.min(w, d) * (t === 'table' || t === 'desk' ? 0.08 : 0.15);
     ctx.rect(x0 + m, y0 + m, w - 2 * m, d - 2 * m);
@@ -687,7 +703,7 @@ function drawItem(ctx, it, px, selected, hovered, ppm = 50) {
   const fs = 11 * px;
   ctx.font = `${fs}px system-ui, sans-serif`;
   const [bw, bh] = (it.rot || 0) % 180 === 90 ? [d, w] : [w, d];
-  if (ctx.measureText(f.name).width < bw * 0.9 && fs * 1.8 < bh) {
+  if (t !== 'stairs' && ctx.measureText(f.name).width < bw * 0.9 && fs * 1.8 < bh) {
     ctx.fillStyle = '#3a3f4a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(f.name, 0, 0);
   }

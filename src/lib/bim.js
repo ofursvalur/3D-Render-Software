@@ -7,6 +7,7 @@
 import { doorSwing } from './geometry.js';
 import { SLAB, storeyHeight } from './levels.js';
 import { userModel, modelName, modelHeight } from './usermodels.js';
+import { stairLayout, stairOptions } from './stairs.js';
 import { FURNITURE, balconyRails, stairRails, arrivesInside } from './furniture.js';
 import { floorFinish, WALL_PAINTS, facadeFinish } from './finishes.js';
 import { buildingOutline, ringArea, ringLength } from './outline.js';
@@ -139,7 +140,17 @@ export function buildModel(project) {
       // Trees: about 1.4 times as tall as the crown is wide (conifers 2.5 times), as in 3D.
       if (it.type === 'tree') h = Math.max(3, Math.min(it.w, it.d) * S * 1.4);
       if (it.type === 'conifer') h = Math.min(it.w, it.d) * S * 2.5;
-      let outline = null;
+      let outline = null, stair = null, predefined = c.type;
+      if (it.type === 'stairs') {
+        // The flights and landings, in the item's IFC frame (y towards the back, so plan y is turned over).
+        const o = stairOptions(it, 1), lay = stairLayout(it.w * S, it.d * S, SH, o, 0.18);
+        stair = {
+          style: o.style,
+          flights: lay.flights.map((f) => ({ x: f.x, y: -f.y, ux: f.ux, uy: -f.uy, width: f.width, length: f.length, z0: f.z0, risers: f.risers, rise: f.rise, run: f.run })),
+          landings: lay.landings.map((l) => ({ x0: l.x0, x1: l.x1, y0: -l.y1, y1: -l.y0, z: l.z })),
+        };
+        predefined = o.shape === 'L' ? 'QUARTER_TURN_STAIR' : o.shape === 'U' ? 'HALF_TURN_STAIR' : 'STRAIGHT_RUN_STAIR';
+      }
       if (it.type === 'model') {
         name = modelName(it);
         h = modelHeight(it, ppm);
@@ -149,11 +160,12 @@ export function buildModel(project) {
       }
       if (it.type === 'landing') { if (k > 0) { h = SLAB; z0 = -SLAB; name = 'Balcony'; } else { h = 0.15; name = 'Terrace'; } }
       return {
-        id: it.id, kind: it.type, name, ifc: c.ifc, predefined: c.type, site: !!FURNITURE[it.type]?.site && k === 0,
+        id: it.id, kind: it.type, name, ifc: c.ifc, predefined, site: !!FURNITURE[it.type]?.site && k === 0,
         x, y, w: it.w * S, d: it.d * S, h, z0,
         dir: [Math.cos(a), -Math.sin(a)], // the item's width axis; its back is 90° anticlockwise from it
         ...(it.type === 'column' ? { finish: facadeFinish(it.facade || 'boards-dark').name } : {}),
         ...(outline ? { outline } : {}),
+        ...(stair ? { stair } : {}),
       };
     });
 

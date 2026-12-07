@@ -17,6 +17,7 @@ import { SLAB } from './levels.js';
 import { stairRails, balconyRails, arrivesInside, FURNITURE, itemSeed } from './furniture.js';
 import { buildSiteItem } from './site3d.js';
 import { placeModel } from './usermodels3d.js';
+import { stairLayout, stairOptions } from './stairs.js';
 import { modelName } from './usermodels.js';
 import { roofPlan, roofFaces, roofTrim } from './roof.js';
 import { finishTexture, skyTexture } from './textures.js';
@@ -566,7 +567,7 @@ export class Viewer3D {
         const g = own
           || (FURNITURE[it.type]?.site
             ? buildSiteItem(it.type, it.w * S, it.d * S, mat, itemSeed(it.id))
-            : buildItem(it.type, it.w * S, it.d * S, storey, mat, { k, H, topFloor, finish }));
+            : buildItem(it.type, it.w * S, it.d * S, storey, mat, { k, H, topFloor, finish, stair: it.type === 'stairs' ? stairOptions(it, 1) : null }));
         g.name = `${it.type === 'model' ? modelName(it) : FURNITURE[it.type]?.name || it.type} ${it.id}`;
         g.position.set(toX(it.x), 0, toZ(it.y));
         g.rotation.y = (-(it.rot || 0) * Math.PI) / 180;
@@ -764,7 +765,7 @@ export class Viewer3D {
  * A simple 3D model of a furniture item, W × D metres, centred on the origin, standing on y = 0.
  * Local −z is the back (headboard, sofa back, top of the stairs). wallH is the wall height (stairs rise to it).
  */
-function buildItem(type, W, D, wallH, mat, { k = 0, H = wallH, topFloor = false, finish = null } = {}) {
+function buildItem(type, W, D, wallH, mat, { k = 0, H = wallH, topFloor = false, finish = null, stair = null } = {}) {
   const f = FURNITURE[type] || { color: '#aaaaaa', h: 0.8 };
   const g = new THREE.Group();
   const add = (w, h, d, x, y, z, m) => {
@@ -847,32 +848,112 @@ function buildItem(type, W, D, wallH, mat, { k = 0, H = wallH, topFloor = false,
       g.add(mesh);
       break;
     }
-    case 'stairs': {
-      // Solid flight rising towards the back, up to the wall height.
-      const n = Math.max(3, Math.round(wallH / 0.18));
-      const rise = wallH / n, run = D / n;
-      for (let i = 0; i < n; i++) add(W, rise * (i + 1), run, 0, 0, front - run * (i + 0.5), body);
-      // Handrails on both sides, 0.9 m above the nosing line, on a baluster from every step.
-      const rail = mat('#3f444c', { roughness: 0.45 });
-      const RH = 0.9, angle = Math.atan2(wallH, D), L = Math.hypot(wallH, D);
-      for (const sx of [-1, 1]) {
-        const x = sx * (W / 2 - 0.03);
-        const top = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, L + 0.1), rail);
-        top.position.set(x, RH + wallH / 2, 0);
-        top.rotation.x = angle;
-        top.castShadow = true;
-        g.add(top);
-        for (let i = 0; i < n; i++) {
-          const z = front - run * (i + 0.5), y0 = rise * (i + 1);
-          const yRail = RH + (wallH * (front - z)) / D;
-          add(0.025, yRail - y0, 0.025, x, y0, z, rail);
-        }
-        add(0.07, RH + 0.05, 0.07, x, 0, front - 0.04, rail); // newel post at the bottom
-      }
+    case 'stairs':
+      g.add(buildStairs(W, D, wallH, stair || stairOptions({}, 1), mat));
       break;
-    }
     default:
       add(W, f.h || 0.8, D, 0, 0, 0, body);
+  }
+  return g;
+}
+
+/**
+ * Stairs W × D rising H (metres): straight, L- or U-shaped flights with their landings, closed (a solid
+ * flight with a sloping underside) or open (timber treads between two stringers), with handrails.
+ * In the item's frame: x across, z towards the front (the bottom of the first flight).
+ */
+function buildStairs(W, D, H, opt, mat) {
+  const g = new THREE.Group();
+  g.name = 'Stairs';
+  const lay = stairLayout(W, D, H, opt, 0.18);
+  const open = opt.style === 'open';
+  const stone = mat('#cfcac2', { roughness: 0.85 });
+  const wood = mat('#b98d5f', { roughness: 0.6 });
+  const stringerMat = mat('#e8e4dc', { roughness: 0.7 });
+  const railMat = mat('#3f444c', { roughness: 0.45, metalness: 0.3 });
+  const mesh = (geo, m, parent = g) => { const o = new THREE.Mesh(geo, m); o.castShadow = o.receiveShadow = true; parent.add(o); return o; };
+  const boxAt = (w, h, d, x, y, z, m, parent = g) => { if (w > 0 && h > 0 && d > 0) mesh(new THREE.BoxGeometry(w, h, d), m, parent).position.set(x, y + h / 2, z); };
+  const Z = new THREE.Vector3(0, 0, 1);
+  /** A bar from a to b (points in the stairs' frame, [x, y up, z]). */
+  const bar = (a, b, t, m) => {
+    const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), len = A.distanceTo(B);
+    if (len < 1e-3) return;
+    const o = mesh(new THREE.BoxGeometry(t, t, len), m);
+    o.position.copy(A).add(B).multiplyScalar(0.5);
+    o.quaternion.setFromUnitVectors(Z, B.clone().sub(A).normalize());
+  };
+
+  for (const f of lay.flights) {
+    // The flight in its own frame: it starts at z = 0 and goes up towards −z.
+    const fg = new THREE.Group();
+    fg.position.set(f.x, f.z0, f.y);
+    fg.rotation.y = Math.atan2(-f.ux, -f.uy);
+    g.add(fg);
+    const { run, rise } = f, treads = f.risers - 1, len = f.length, k = rise / run;
+    if (!open) {
+      // Side view: the steps on top, a sloping underside 15 cm under them, made as one solid across the width.
+      const T = 0.15 * Math.sqrt(1 + k * k);
+      const sh = new THREE.Shape();
+      sh.moveTo(0, 0);
+      for (let i = 0; i < treads; i++) { sh.lineTo(i * run, (i + 1) * rise); sh.lineTo((i + 1) * run, (i + 1) * rise); }
+      sh.lineTo(len, f.risers * rise);
+      const s0 = Math.min(len, T / k);
+      sh.lineTo(len, Math.max(0, f.risers * rise - T - rise));
+      sh.lineTo(s0, 0);
+      sh.closePath();
+      const geo = new THREE.ExtrudeGeometry(sh, { depth: f.width, bevelEnabled: false });
+      const o = mesh(geo, stone, fg);
+      o.rotation.y = Math.PI / 2; // side view x → up the flight (−z), extruded across (+x)
+      o.position.x = -f.width / 2;
+      // Timber treads on top.
+      for (let i = 0; i < treads; i++) boxAt(f.width - 0.02, 0.03, run + 0.02, 0, (i + 1) * rise, -(i + 0.5) * run + 0.01, wood, fg);
+    } else {
+      // Two stringers along the sides, treads between them, open risers.
+      const sw = 0.05, depth = 0.24;
+      for (const side of [-1, 1]) {
+        const x = side * (f.width / 2 - sw / 2);
+        const a = [x, rise - depth / 2 + 0.06, 0], b = [x, f.risers * rise - depth / 2 + 0.06, -len];
+        const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), L = A.distanceTo(B);
+        const o = mesh(new THREE.BoxGeometry(sw, depth, L), stringerMat, fg);
+        o.position.copy(A).add(B).multiplyScalar(0.5);
+        o.quaternion.setFromUnitVectors(Z, B.clone().sub(A).normalize()); // tilts about x: up the slope
+      }
+      for (let i = 0; i < treads; i++) boxAt(f.width - 2 * sw, 0.045, run + 0.03, 0, (i + 1) * rise - 0.045, -(i + 0.5) * run + 0.015, wood, fg);
+    }
+  }
+
+  // Landings: solid down to the floor (closed), or a timber platform on posts (open).
+  for (const l of lay.landings) {
+    const w = l.x1 - l.x0, d = l.y1 - l.y0, cx = (l.x0 + l.x1) / 2, cz = (l.y0 + l.y1) / 2;
+    if (!open) {
+      boxAt(w, l.z - 0.03, d, cx, 0, cz, stone);
+      boxAt(w, 0.03, d, cx, l.z - 0.03, cz, wood);
+    } else {
+      boxAt(w, 0.06, d, cx, l.z - 0.06, cz, wood);
+      boxAt(w, 0.16, d - 0.1, cx, l.z - 0.22, cz, stringerMat);
+      for (const [x, z] of [[l.x0 + 0.04, l.y0 + 0.04], [l.x1 - 0.04, l.y0 + 0.04], [l.x0 + 0.04, l.y1 - 0.04], [l.x1 - 0.04, l.y1 - 0.04]]) boxAt(0.08, l.z - 0.22, 0.08, x, 0, z, stringerMat);
+    }
+  }
+
+  // Handrails 0.9 m above the treads, with balusters: one per tread on flights, every 12 cm on landings.
+  const RH = 0.9;
+  for (const r of lay.rails) {
+    const [ax, ay, az] = r.a, [bx, by, bz] = r.b;
+    bar([ax, az + RH, ay], [bx, bz + RH, by], 0.045, railMat);
+    const L = Math.hypot(bx - ax, by - ay);
+    if (r.flight) {
+      const f = lay.flights.find((q) => Math.abs((ax - q.x) * q.ux + (ay - q.y) * q.uy) < 1e-6 && Math.abs(-(ax - q.x) * q.uy + (ay - q.y) * q.ux) <= q.width / 2 + 1e-6);
+      const n = f ? f.risers - 1 : Math.round(L / 0.25);
+      for (let i = 0; i < n; i++) {
+        const t = (i + 0.5) / n, x = ax + (bx - ax) * t, z = ay + (by - ay) * t;
+        const y0 = (f ? f.z0 : az) + (i + 1) * (f ? f.rise : (bz - az) / n);
+        boxAt(0.022, az + (bz - az) * t + RH - y0, 0.022, x, y0, z, railMat);
+      }
+      boxAt(0.07, RH + 0.08, 0.07, ax, az - (f ? f.rise : 0), ay, railMat); // newel post at the bottom
+    } else {
+      const n = Math.max(1, Math.round(L / 0.12));
+      for (let i = 0; i <= n; i++) boxAt(0.022, RH, 0.022, ax + ((bx - ax) * i) / n, az, ay + ((by - ay) * i) / n, railMat);
+    }
   }
   return g;
 }

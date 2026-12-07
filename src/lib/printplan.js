@@ -2,6 +2,7 @@
 // with wall lengths, overall dimensions, room names and areas, a scale bar and a title block.
 import { doorSwing } from './geometry.js';
 import { userModel, modelName } from './usermodels.js';
+import { itemStairs, treadLines, flightCorners } from './stairs.js';
 import { FURNITURE, itemHalf, stairRails, balconyRails, arrivesInside, fromLocal } from './furniture.js';
 
 export const PAPERS = { A4: [297, 210], A3: [420, 297], A2: [594, 420] }; // landscape, mm
@@ -97,9 +98,21 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
         if (it.type === 'tree' || it.type === 'conifer') g.push(`<circle cx="0" cy="0" r="${n(Math.max(0.4, Math.min(w, d) * 0.04))}" class="solid"/>`);
         if (it.type === 'car') g.push(`<rect x="${n(-w * 0.38)}" y="${n(-d * 0.22)}" width="${n(w * 0.76)}" height="${n(d * 0.42)}"/>`);
         if (def.site) { /* no name on outside items */ } else if (it.type === 'stairs') {
-          const steps = Math.max(3, Math.round(it.d / ppm / 0.25));
-          for (let s = 1; s < steps; s++) { const yy = n(-d / 2 + (d * s) / steps); g.push(`<line x1="${n(-w / 2)}" y1="${yy}" x2="${n(w / 2)}" y2="${yy}"/>`); }
-          g.push(`<path class="arrow" d="M0 ${n(d / 2 - 1)} L0 ${n(-d / 2 + 1.5)} M${n(-Math.min(1.2, w / 4))} ${n(-d / 2 + 2.6)} L0 ${n(-d / 2 + 1.2)} L${n(Math.min(1.2, w / 4))} ${n(-d / 2 + 2.6)}"/>`);
+          // Flights, treads and landings, and the walking line with an arrow at the top.
+          const lay = itemStairs(it, ppm);
+          const P = ([x, y]) => `${n(x * k)},${n(y * k)}`;
+          for (const f of lay.flights) {
+            g.push(`<polygon points="${flightCorners(f).map(P).join(' ')}"/>`);
+            for (const [a, b] of treadLines(f)) g.push(`<line x1="${n(a[0] * k)}" y1="${n(a[1] * k)}" x2="${n(b[0] * k)}" y2="${n(b[1] * k)}"/>`);
+          }
+          for (const l of lay.landings) g.push(`<rect x="${n(l.x0 * k)}" y="${n(l.y0 * k)}" width="${n((l.x1 - l.x0) * k)}" height="${n((l.y1 - l.y0) * k)}"/>`);
+          const wl = lay.walk.map(([x, y]) => [x * k, y * k]);
+          const [ex, ey] = wl[wl.length - 1], [qx, qy] = wl[wl.length - 2];
+          const el = Math.hypot(ex - qx, ey - qy) || 1, ux = (ex - qx) / el, uy = (ey - qy) / el;
+          const tx = ex - ux * 1.2, ty = ey - uy * 1.2, ah = Math.min(1.2, Math.min(w, d) / 4);
+          const [sx, sy] = wl[0], [mx, my] = wl[1], sl = Math.hypot(mx - sx, my - sy) || 1;
+          const pts = [[sx + ((mx - sx) / sl), sy + ((my - sy) / sl)], ...wl.slice(1, -1), [tx, ty]];
+          g.push(`<path class="arrow" d="M${pts.map(([x, y]) => `${n(x)} ${n(y)}`).join(' L')} M${n(tx - ux * ah - uy * ah)} ${n(ty - uy * ah + ux * ah)} L${n(tx)} ${n(ty)} L${n(tx - ux * ah + uy * ah)} ${n(ty - uy * ah - ux * ah)}"/>`);
         } else if (Math.min(w, d) > 6 && def.name) {
           const fs = Math.min(1.8, w / Math.max(4, def.name.length) * 1.6);
           const flip = ((it.rot || 0) % 360 + 360) % 360 > 90 && ((it.rot || 0) % 360 + 360) % 360 <= 270; // keep names readable

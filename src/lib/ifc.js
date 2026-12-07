@@ -266,13 +266,23 @@ export function writeIfc(model, opts = {}) {
       const ipl = place(it.site ? sitePl : spl, [it.x, it.y, 0], it.dir);
       let solid;
       const extra = [];
-      if (it.kind === 'stairs') {
-        // Side view of the flight, from the front (local −y) rising to the back (+y), extruded across its width.
-        const nSteps = Math.max(3, Math.round(it.h / 0.18)), rise = it.h / nSteps, run = it.d / nSteps;
-        const prof = [[-it.d / 2, 0]];
-        for (let i = 0; i < nSteps; i++) prof.push([-it.d / 2 + run * i, rise * (i + 1)], [-it.d / 2 + run * (i + 1), rise * (i + 1)]);
-        prof.push([it.d / 2, 0]);
-        solid = extrude(poly(prof), it.w, 0, ax3(pt(-it.w / 2, 0, 0), dx, dir(0, 1, 0)));
+      if (it.kind === 'stairs' && it.stair) {
+        // Each flight: its side view (the steps, and a sloping underside) extruded across its width.
+        // Each landing: a block (closed stairs) or a 20 cm slab (open stairs).
+        const parts = it.stair.flights.map((f) => {
+          const k = f.rise / f.run, T = 0.15 * Math.sqrt(1 + k * k), treads = f.risers - 1;
+          const prof = [[0, 0]];
+          for (let i = 0; i < treads; i++) prof.push([i * f.run, (i + 1) * f.rise], [(i + 1) * f.run, (i + 1) * f.rise]);
+          prof.push([f.length, f.risers * f.rise], [f.length, Math.max(0, (f.risers - 1) * f.rise - T)], [Math.min(f.length, T / k), 0]);
+          const px = f.uy, py = -f.ux; // across the flight, so that across × up the flight = up
+          return extrude(poly(prof), f.width, 0, ax3(pt(f.x - (px * f.width) / 2, f.y - (py * f.width) / 2, f.z0), dir(px, py, 0), dir(f.ux, f.uy, 0)));
+        });
+        for (const l of it.stair.landings) {
+          const t = it.stair.style === 'open' ? Math.min(0.2, l.z) : l.z;
+          parts.push(extrude(rect((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2, l.x1 - l.x0, l.y1 - l.y0), t, l.z - t));
+        }
+        solid = parts[0];
+        extra.push(...parts.slice(1));
       } else if (it.kind === 'tree' || it.kind === 'conifer' || it.kind === 'shrub') {
         // A crown (an octagon as wide as the item) on a trunk.
         const oct = (rx, ry) => poly(Array.from({ length: 8 }, (_, i) => [Math.cos((i * Math.PI) / 4 + Math.PI / 8) * rx, Math.sin((i * Math.PI) / 4 + Math.PI / 8) * ry]));
