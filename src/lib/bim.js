@@ -8,6 +8,7 @@ import { doorSwing } from './geometry.js';
 import { SLAB, storeyHeight } from './levels.js';
 import { userModel, modelName, modelHeight } from './usermodels.js';
 import { stairLayout, stairOptions } from './stairs.js';
+import { openingHeights, openingStyle, openingName } from './openings.js';
 import { FURNITURE, balconyRails, stairRails, arrivesInside } from './furniture.js';
 import { floorFinish, WALL_PAINTS, facadeFinish } from './finishes.js';
 import { buildingOutline, ringArea, ringLength } from './outline.js';
@@ -262,8 +263,8 @@ function runToWalls(run, P, S, settings) {
     const { a: oa, b: ob } = seg(o);
     const t1 = along(oa), t2 = along(ob);
     const isDoor = o.type === 'door';
-    const z0 = isDoor ? 0 : Math.min(settings.sillHeight, H), z1 = Math.min(isDoor ? settings.doorHeight : settings.windowTop, H);
-    const res = { id: o.id, kind: isDoor ? 'door' : 'window', at: (t1 + t2) / 2 - start, width: Math.abs(t2 - t1), z0, z1 };
+    const { z0, z1 } = openingHeights(o, settings, H);
+    const res = { id: o.id, kind: isDoor ? 'door' : 'window', style: openingStyle(o), name: openingName(o), at: (t1 + t2) / 2 - start, width: Math.abs(t2 - t1), z0, z1 };
     if (isDoor) {
       // Hinge side and swing in the wall's own frame (x along it, y to its left).
       const sw = doorSwing(o);

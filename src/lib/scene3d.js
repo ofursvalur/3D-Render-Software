@@ -18,6 +18,7 @@ import { stairRails, balconyRails, arrivesInside, FURNITURE, itemSeed } from './
 import { buildSiteItem } from './site3d.js';
 import { placeModel } from './usermodels3d.js';
 import { stairLayout, stairOptions } from './stairs.js';
+import { openingStyle, openingHeights } from './openings.js';
 import { modelName } from './usermodels.js';
 import { roofPlan, roofFaces, roofTrim } from './roof.js';
 import { finishTexture, skyTexture } from './textures.js';
@@ -427,59 +428,75 @@ export class Viewer3D {
         return { x1: o.x1 + ux * a + nx, y1: o.y1 + uy * a + ny, x2: o.x1 + ux * b + nx, y2: o.y1 + uy * b + ny, thickness: t };
       };
       for (const o of lv.openings) {
-        const otop = o.type === 'window' ? settings.windowTop : settings.doorHeight;
+        const { z0: oz0, z1: oz1 } = openingHeights(o, settings, H);
+        const style = openingStyle(o);
         const host = hostOf(o);
         const ext = host?.kind === 'exterior';
         const sideOut = ext ? outSide(o) : null;
         const om = ext ? extMats({ ...o, facade: host.facade }, sideOut) : wallMats;
         const L = Math.hypot(o.x2 - o.x1, o.y2 - o.y1);
         const Lm = L * S;
-        const lintel = box(o, Math.min(otop, H), H, om);
+        const lintel = box(o, oz1, H, om);
         if (lintel) openGroup.add(lintel);
+        const add = (mesh) => mesh && openGroup.add(mesh);
+        const fw = 0.06 * ppm, fd = Math.min(o.thickness * 0.6, 0.08 * ppm);
         if (o.type === 'window') {
-          const y0 = Math.min(settings.sillHeight, H), y1 = Math.min(otop, H);
-          const sill = box(o, base, y0, om);
-          if (sill) openGroup.add(sill);
+          const y0 = oz0, y1 = oz1;
+          add(box(o, base, y0, om)); // wall under the window (none for a window to the floor)
           const pane = box({ ...o, thickness: Math.max(1, o.thickness * 0.15) }, y0, y1, glass);
           if (pane) { pane.castShadow = false; openGroup.add(pane); }
-          // Frame: jambs, head and bottom rail, with mullions on wide windows and a transom on tall ones.
-          const fw = 0.06 * ppm, fd = Math.min(o.thickness * 0.6, 0.08 * ppm);
-          const add = (mesh) => mesh && openGroup.add(mesh);
+          // Frame: jambs, head and bottom rail; a fixed window has nothing else, others get mullions
+          // when wide and a transom when tall.
           add(box(part(o, 0, fw, fd), y0, y1, winFrame));
           add(box(part(o, L - fw, L, fd), y0, y1, winFrame));
           add(box(part(o, fw, L - fw, fd), y1 - 0.06, y1, winFrame));
-          add(box(part(o, fw, L - fw, fd), y0, y0 + 0.06, winFrame));
-          const panes = Lm > 1.3 ? Math.round(Lm / 0.9) : 1;
-          for (let i = 1; i < panes; i++) { const c = (L * i) / panes; add(box(part(o, c - fw / 2, c + fw / 2, fd), y0, y1, winFrame)); }
-          if (y1 - y0 > 1.3) { const ty = y1 - (y1 - y0) * 0.28; add(box(part(o, fw, L - fw, fd), ty - 0.03, ty + 0.03, winFrame)); }
+          add(box(part(o, fw, L - fw, fd), y0, y0 + (style === 'french' ? 0.1 : 0.06), winFrame));
+          if (style !== 'fixed') {
+            const panes = Lm > 1.3 ? Math.round(Lm / 0.9) : 1;
+            for (let i = 1; i < panes; i++) { const c = (L * i) / panes; add(box(part(o, c - fw / 2, c + fw / 2, fd), y0, y1, winFrame)); }
+            if (style !== 'french' && y1 - y0 > 1.3) { const ty = y1 - (y1 - y0) * 0.28; add(box(part(o, fw, L - fw, fd), ty - 0.03, ty + 0.03, winFrame)); }
+          }
           // Outside sill board, sticking out a little.
-          if (ext) add(box({ ...o, thickness: o.thickness + 0.1 * ppm }, y0 - 0.03, y0, sillMat));
+          if (ext && style !== 'french') add(box({ ...o, thickness: o.thickness + 0.1 * ppm }, y0 - 0.03, y0, sillMat));
         } else {
-          if (base < 0) { const sl = box(o, base, 0, om); if (sl) openGroup.add(sl); }
+          if (base < 0) add(box(o, base, 0, om));
           const ux = (o.x2 - o.x1) / L, uy = (o.y2 - o.y1) / L;
           const jw = Math.min(0.05 * ppm, L * 0.1);
-          const doorTop = Math.min(otop, H);
-          for (const [a, b] of [[0, jw], [L - jw, L]]) {
-            const j = box({ x1: o.x1 + ux * a, y1: o.y1 + uy * a, x2: o.x1 + ux * b, y2: o.y1 + uy * b, thickness: o.thickness * 1.05 }, 0, doorTop, ext ? winFrame : frame);
-            if (j) openGroup.add(j);
-          }
-          if (ext) {
-            // Front doors are shown closed, in the frame colour, with a narrow glass strip.
-            const d = box(part(o, jw, L - jw, 0.05 * ppm), 0, doorTop - 0.02, frontDoor);
-            if (d) { d.name = `Door ${o.id}`; openGroup.add(d); }
-            const latchAtEnd = o.hinge !== 2; // the glass strip goes on the handle side
-            const g0 = latchAtEnd ? L - jw - 0.28 * ppm : jw + 0.16 * ppm;
-            const strip = box(part(o, g0, g0 + 0.12 * ppm, 0.06 * ppm), 0.3, doorTop - 0.3, darkGlass);
-            if (strip) openGroup.add(strip);
+          const doorTop = oz1;
+          // Lining / frame round the doorway.
+          for (const [a, b] of [[0, jw], [L - jw, L]]) add(box({ x1: o.x1 + ux * a, y1: o.y1 + uy * a, x2: o.x1 + ux * b, y2: o.y1 + uy * b, thickness: o.thickness * 1.05 }, 0, doorTop, ext ? winFrame : frame));
+          if (style === 'open') add(box({ ...part(o, jw, L - jw, o.thickness * 1.05) }, doorTop - 0.04, doorTop, ext ? winFrame : frame));
+          else if (style === 'sliding') {
+            // Two glazed panels in the frame colour, one in front of the other, the inner one half open.
+            const pw = (L - 2 * jw) / 2 + 0.03 * ppm, off = 0.03 * ppm;
+            for (const [a, side] of [[jw, -1], [jw + pw * 0.5, 1]]) {
+              const b = Math.min(L - jw, a + pw);
+              for (const [ca, cb] of [[a, a + fw], [b - fw, b]]) add(box(part(o, ca, cb, 0.04 * ppm, side * off), 0, doorTop - 0.02, winFrame));
+              add(box(part(o, a, b, 0.04 * ppm, side * off), 0, 0.1, winFrame));
+              add(box(part(o, a, b, 0.04 * ppm, side * off), doorTop - 0.08, doorTop - 0.02, winFrame));
+              const gl = box(part(o, a + fw, b - fw, 0.01 * ppm, side * off), 0.1, doorTop - 0.08, glass);
+              if (gl) { gl.castShadow = false; openGroup.add(gl); }
+            }
+          } else if (ext) {
+            // Front doors are shown closed, in the frame colour, with a narrow glass strip on the handle side.
+            const leaves = style === 'double' ? [[jw, L / 2, true], [L / 2, L - jw, false]] : [[jw, L - jw, o.hinge !== 2]];
+            for (const [a, b, latchAtEnd] of leaves) {
+              const d = box(part(o, a, b - (leaves.length > 1 && a === jw ? 0.005 * ppm : 0), 0.05 * ppm), 0, doorTop - 0.02, frontDoor);
+              if (d) { d.name = `Door ${o.id}`; openGroup.add(d); }
+              const g0 = latchAtEnd ? b - 0.28 * ppm : a + 0.16 * ppm;
+              add(box(part(o, g0, g0 + 0.12 * ppm, 0.06 * ppm), 0.3, doorTop - 0.3, darkGlass));
+            }
           } else {
-            // Inside doors stand open 90° on their hinge side.
+            // Inside doors stand open 90° on their hinge side (a double door: both leaves, from both jambs).
             const sw = doorSwing(o);
-            const [hx, hy] = sw.hinge;
             const off = o.thickness / 2; // the leaf hangs at the face of the wall it opens towards
-            const bx = hx + sw.ux * jw + sw.nx * off, by = hy + sw.uy * jw + sw.ny * off;
-            const lw = sw.W - 2 * jw;
-            const d = box({ x1: bx, y1: by, x2: bx + sw.nx * lw, y2: by + sw.ny * lw, thickness: 0.04 * ppm }, 0, doorTop - 0.02, leaf);
-            if (d) { d.name = `Door ${o.id}`; openGroup.add(d); }
+            const hinges = style === 'double' ? [[sw.hinge, 1], [sw.other, -1]] : [[sw.hinge, 1]];
+            const lw = (sw.W - 2 * jw) / hinges.length;
+            for (const [[hx, hy], dir] of hinges) {
+              const bx = hx + sw.ux * jw * dir + sw.nx * off, by = hy + sw.uy * jw * dir + sw.ny * off;
+              const d = box({ x1: bx, y1: by, x2: bx + sw.nx * lw, y2: by + sw.ny * lw, thickness: 0.04 * ppm }, 0, doorTop - 0.02, leaf);
+              if (d) { d.name = `Door ${o.id}`; openGroup.add(d); }
+            }
           }
         }
       }
@@ -489,8 +506,8 @@ export class Viewer3D {
       for (const [id, f] of Object.entries(lv.roomFinish || {})) if (f.wall) paint[id] = f.wall;
       for (const pn of wallPaint([...lv.walls, ...lv.openings], lv.labels, width, height, ppm, paint)) {
         const sg = pn.seg;
-        const spans = !sg.type ? [[0, H]] : sg.type === 'window'
-          ? [[0, Math.min(settings.sillHeight, H)], [Math.min(settings.windowTop, H), H]] : [[Math.min(settings.doorHeight, H), H]];
+        const oh = sg.type ? openingHeights(sg, settings, H) : null;
+        const spans = !sg.type ? [[0, H]] : [[0, oh.z0], [oh.z1, H]];
         const L = Math.hypot(sg.x2 - sg.x1, sg.y2 - sg.y1) || 1;
         const ux = (sg.x2 - sg.x1) / L, uy = (sg.y2 - sg.y1) / L;
         const nx = -uy * pn.s, ny = ux * pn.s;

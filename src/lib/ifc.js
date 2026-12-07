@@ -213,18 +213,25 @@ export function writeIfc(model, opts = {}) {
         const void_ = add(`IFCOPENINGELEMENT(${gid(`${k}/void`)},${oh},'Opening',$,$,${opl},${shape([extrude(rect(0, 0, o.width, w.thickness + 0.1), h)], null)},$,.OPENING.)`);
         rels.push(`IFCRELVOIDSELEMENT(${gid(`${k}/voids`)},${oh},$,$,${wall},${void_})`);
         let fill;
-        if (o.kind === 'door') {
+        const oname = Q(o.name || (o.kind === 'door' ? 'Door' : 'Window'));
+        if (o.kind === 'door' && o.style === 'open') {
+          // A doorway: only the opening, nothing fills it.
+          continue;
+        } else if (o.kind === 'door') {
           // The door's own frame faces the way it opens (+y); seen that way, a hinge on the −x side is a left-hand door.
           const fpl = place(opl, [0, 0, 0], o.swingLeft ? [1, 0] : [-1, 0]);
           const hingeX = (o.hingeAtEnd ? 1 : -1) * (o.swingLeft ? 1 : -1);
-          const op = hingeX < 0 ? 'SINGLE_SWING_LEFT' : 'SINGLE_SWING_RIGHT';
-          fill = add(`IFCDOOR(${gid(k)},${oh},'Door',$,$,${fpl},${shape([extrude(rect(0, 0, o.width, 0.05), h)], C.door)},$,${R(h)},${R(o.width)},.DOOR.,.${op}.,$)`);
+          const op = o.style === 'double' ? 'DOUBLE_DOOR_SINGLE_SWING' : o.style === 'sliding' ? 'DOUBLE_DOOR_SLIDING'
+            : hingeX < 0 ? 'SINGLE_SWING_LEFT' : 'SINGLE_SWING_RIGHT';
+          fill = add(`IFCDOOR(${gid(k)},${oh},${oname},$,$,${fpl},${shape([extrude(rect(0, 0, o.width, 0.05), h)], C.door)},$,${R(h)},${R(o.width)},.DOOR.,.${op}.,$)`);
           pset(k, [fill], 'Pset_DoorCommon', { IsExternal: w.external });
-          material('Timber', fill);
+          material(o.style === 'sliding' ? 'Glass' : 'Timber', fill);
         } else {
           const fpl = place(opl, [0, 0, 0]);
           const frame = extrude(rect(0, 0, o.width, 0.08), h);
-          fill = add(`IFCWINDOW(${gid(k)},${oh},'Window',$,$,${fpl},${shape([frame], C.glass)},$,${R(h)},${R(o.width)},.WINDOW.,.SINGLE_PANEL.,$)`);
+          // Panels as drawn in 3D: one for a fixed window, otherwise about one per 0.9 m of width.
+          const panels = o.style === 'fixed' || o.width <= 1.3 ? 'SINGLE_PANEL' : Math.round(o.width / 0.9) === 2 ? 'DOUBLE_PANEL_VERTICAL' : Math.round(o.width / 0.9) === 3 ? 'TRIPLE_PANEL_VERTICAL' : 'NOTDEFINED';
+          fill = add(`IFCWINDOW(${gid(k)},${oh},${oname},$,$,${fpl},${shape([frame], C.glass)},$,${R(h)},${R(o.width)},.WINDOW.,.${panels}.,$)`);
           pset(k, [fill], 'Pset_WindowCommon', { IsExternal: w.external });
           material('Glass', fill);
         }

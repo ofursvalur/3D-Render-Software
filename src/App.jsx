@@ -18,6 +18,7 @@ import { levelsToMetres, levelsFromMetres, roomsToMetres, roomsFromMetres } from
 import { FLOOR_FINISHES, WALL_PAINTS, DEFAULT_WALL, floorFinish, FACADES, DEFAULT_FACADE, facadeFinish, FRAME_COLORS, ROOF_COLORS } from './lib/finishes.js';
 import { drawFinish } from './lib/textures.js';
 import { STAIR_SHAPES, STAIR_STYLES, stairOptions } from './lib/stairs.js';
+import { DOOR_STYLES, WINDOW_STYLES, openingStyle, openingHeights } from './lib/openings.js';
 import { setUserModels, toBase64, fromBase64, modelHeight } from './lib/usermodels.js';
 import { readModel, dropModelsExcept } from './lib/usermodels3d.js';
 
@@ -1014,12 +1015,39 @@ export default function App() {
                         <button key={t} className={selOpening.type === t ? 'active' : ''} onClick={() => updateOpening({ type: t })}>{t === 'door' ? '🚪 Door' : '🪟 Window'}</button>
                       ))}
                     </div>
-                    {selOpening.type === 'door' && (
+                    <div className="field"><span>Kind</span>
                       <div className="seg full">
-                        <button onClick={() => updateOpening({ hinge: selOpening.hinge === 2 ? 1 : 2 })} title="Move the hinges to the other side of the doorway">⇆ Flip hinge</button>
+                        {(selOpening.type === 'door' ? DOOR_STYLES : WINDOW_STYLES).map((x) => (
+                          <button key={x.id} className={openingStyle(selOpening) === x.id ? 'active' : ''} onClick={() => updateOpening({ style: x.id })}>{x.name}</button>
+                        ))}
+                      </div>
+                    </div>
+                    {selOpening.type === 'door' && ['single', 'double'].includes(openingStyle(selOpening)) && (
+                      <div className="seg full">
+                        {openingStyle(selOpening) === 'single' && <button onClick={() => updateOpening({ hinge: selOpening.hinge === 2 ? 1 : 2 })} title="Move the hinges to the other side of the doorway">⇆ Flip hinge</button>}
                         <button onClick={() => updateOpening({ swing: selOpening.swing === -1 ? 1 : -1 })} title="Open into the room on the other side">⇅ Flip swing</button>
                       </div>
                     )}
+                    {(() => {
+                      // Its own heights; until changed it uses the building's (3D model panel).
+                      const hts = openingHeights(selOpening, settings);
+                      const own = selOpening.height != null || selOpening.sill != null || selOpening.top != null;
+                      return (
+                        <>
+                          {selOpening.type === 'door'
+                            ? <NumField label="Height (m)" value={+hts.z1.toFixed(3)} step={0.05} min={1.5} onCommit={(m) => updateOpening({ height: m })} />
+                            : (
+                              <>
+                                {openingStyle(selOpening) !== 'french' && <NumField label="Sill height (m)" value={+hts.z0.toFixed(3)} step={0.05} min={0} onCommit={(m) => updateOpening({ sill: Math.min(m, hts.z1 - 0.2) })} />}
+                                <NumField label="Top (m)" value={+hts.z1.toFixed(3)} step={0.05} min={0.3} onCommit={(m) => updateOpening({ top: Math.max(m, hts.z0 + 0.2) })} />
+                              </>
+                            )}
+                          {own
+                            ? <button className="wide" onClick={() => updateOpening({ height: undefined, sill: undefined, top: undefined })}>Use the building's {selOpening.type === 'door' ? 'door height' : 'window heights'}</button>
+                            : <p className="muted small">Set here for this {selOpening.type} only; the building's heights are under <i>3D model</i>.</p>}
+                        </>
+                      );
+                    })()}
                     {span && (
                       <>
                         <NumField label="Width (m)" value={+(span.width / ppm).toFixed(3)} step={0.05} min={0.1} onCommit={setOpeningWidth} />

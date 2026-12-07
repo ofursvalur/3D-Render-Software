@@ -3,6 +3,7 @@
 import { doorSwing } from './geometry.js';
 import { userModel, modelName } from './usermodels.js';
 import { itemStairs, treadLines, flightCorners } from './stairs.js';
+import { openingStyle } from './openings.js';
 import { FURNITURE, itemHalf, stairRails, balconyRails, arrivesInside, fromLocal } from './furniture.js';
 
 export const PAPERS = { A4: [297, 210], A3: [420, 297], A2: [594, 420] }; // landscape, mm
@@ -144,13 +145,25 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
       if (o.type === 'window') {
         out.push(`<polygon class="window" points="${quad(o)}"/>`);
         out.push(`<line class="glass" x1="${X(o.x1)}" y1="${Y(o.y1)}" x2="${X(o.x2)}" y2="${Y(o.y2)}"/>`);
-      } else {
+      } else if (openingStyle(o) === 'sliding') {
+        const sw = doorSwing(o), t = o.thickness * 0.18;
+        for (const [a, b, side] of [[0, 0.55, -1], [0.45, 1, 1]]) {
+          const p1 = [o.x1 + (o.x2 - o.x1) * a - sw.uy * t * side, o.y1 + (o.y2 - o.y1) * a + sw.ux * t * side];
+          const p2 = [o.x1 + (o.x2 - o.x1) * b - sw.uy * t * side, o.y1 + (o.y2 - o.y1) * b + sw.ux * t * side];
+          out.push(`<line class="leaf" x1="${X(p1[0])}" y1="${Y(p1[1])}" x2="${X(p2[0])}" y2="${Y(p2[1])}"/>`);
+        }
+      } else if (openingStyle(o) !== 'open') {
         const sw = doorSwing(o);
-        const [hx, hy] = sw.hinge, [tx, ty] = sw.other;
-        const lx = hx + sw.nx * sw.W, ly = hy + sw.ny * sw.W;
-        const sweep = sw.ux * sw.ny - sw.uy * sw.nx > 0 ? 1 : 0;
-        out.push(`<line class="leaf" x1="${X(hx)}" y1="${Y(hy)}" x2="${X(lx)}" y2="${Y(ly)}"/>`);
-        out.push(`<path class="swing" d="M${X(tx)} ${Y(ty)} A${n(sw.W * k)} ${n(sw.W * k)} 0 0 ${sweep} ${X(lx)} ${Y(ly)}"/>`);
+        const double = openingStyle(o) === 'double';
+        const leaves = double ? [[sw.hinge, sw.ux, sw.uy], [sw.other, -sw.ux, -sw.uy]] : [[sw.hinge, sw.ux, sw.uy]];
+        const r = sw.W / leaves.length;
+        for (const [[hx, hy], ux, uy] of leaves) {
+          const tx = hx + ux * r, ty = hy + uy * r;
+          const lx = hx + sw.nx * r, ly = hy + sw.ny * r;
+          const sweep = ux * sw.ny - uy * sw.nx > 0 ? 1 : 0;
+          out.push(`<line class="leaf" x1="${X(hx)}" y1="${Y(hy)}" x2="${X(lx)}" y2="${Y(ly)}"/>`);
+          out.push(`<path class="swing" d="M${X(tx)} ${Y(ty)} A${n(r * k)} ${n(r * k)} 0 0 ${sweep} ${X(lx)} ${Y(ly)}"/>`);
+        }
       }
     }
 

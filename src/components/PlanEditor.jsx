@@ -3,6 +3,7 @@ import { newId } from '../detection/core.js';
 import { hitTest, snapPoint, snapDraw, snapToGrid, axisLock, cutOpening, roomWalls, parseTyped, roomColor, fmtArea, fmtLen } from '../lib/geometry.js';
 import { userModel, modelName } from '../lib/usermodels.js';
 import { itemStairs, treadLines, flightCorners } from '../lib/stairs.js';
+import { openingStyle } from '../lib/openings.js';
 import { FURNITURE, newItem, hitItem, snapItem, snapToWalls, stairRails, balconyRails, arrivesInside, isSite } from '../lib/furniture.js';
 import { doorSwing } from '../lib/geometry.js';
 import { selSet, selKey, boxSelect, moveParts } from '../lib/selection.js';
@@ -165,17 +166,31 @@ export default function PlanEditor({
       ctx.lineWidth = 1.2 * px;
       ctx.beginPath(); ctx.moveTo(o.x1, o.y1); ctx.lineTo(o.x2, o.y2); ctx.stroke();
       ctx.restore();
-      if (o.type === 'door') {
-        // Door leaf, open 90°, and the arc it sweeps.
+      const st = openingStyle(o);
+      if (o.type === 'door' && st === 'sliding') {
+        // Two panels side by side in the wall, overlapping in the middle.
+        const s = doorSwing(o), t = o.thickness * 0.18;
+        ctx.beginPath();
+        for (const [a, b, side] of [[0, 0.55, -1], [0.45, 1, 1]]) {
+          ctx.moveTo(o.x1 + (o.x2 - o.x1) * a - s.uy * t * side, o.y1 + (o.y2 - o.y1) * a + s.ux * t * side);
+          ctx.lineTo(o.x1 + (o.x2 - o.x1) * b - s.uy * t * side, o.y1 + (o.y2 - o.y1) * b + s.ux * t * side);
+        }
+        ctx.strokeStyle = isSel ? '#e0a800' : 'rgba(30,110,60,0.95)'; ctx.lineWidth = 2.5 * px; ctx.stroke();
+      } else if (o.type === 'door' && st !== 'open') {
+        // Door leaf (two for a double door), open 90°, and the arc it sweeps.
         const s = doorSwing(o);
-        const [hx, hy] = s.hinge;
-        const a0 = Math.atan2(s.uy, s.ux), a1 = Math.atan2(s.ny, s.nx);
-        ctx.beginPath();
-        ctx.moveTo(hx, hy); ctx.lineTo(hx + s.nx * s.W, hy + s.ny * s.W);
-        ctx.strokeStyle = isSel ? '#e0a800' : 'rgba(30,110,60,0.95)'; ctx.lineWidth = 2 * px; ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(hx, hy, s.W, a0, a1, s.s < 0);
-        ctx.setLineDash([3 * px, 3 * px]); ctx.lineWidth = 1 * px; ctx.stroke(); ctx.setLineDash([]);
+        const leaves = st === 'double' ? [[s.hinge, s.ux, s.uy], [s.other, -s.ux, -s.uy]] : [[s.hinge, s.ux, s.uy]];
+        const r = s.W / leaves.length;
+        for (const [[hx, hy], ux, uy] of leaves) {
+          const a0 = Math.atan2(uy, ux), a1 = Math.atan2(s.ny, s.nx);
+          const ccw = (ux * s.ny - uy * s.nx) < 0;
+          ctx.beginPath();
+          ctx.moveTo(hx, hy); ctx.lineTo(hx + s.nx * r, hy + s.ny * r);
+          ctx.strokeStyle = isSel ? '#e0a800' : 'rgba(30,110,60,0.95)'; ctx.lineWidth = 2 * px; ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(hx, hy, r, a0, a1, ccw);
+          ctx.setLineDash([3 * px, 3 * px]); ctx.lineWidth = 1 * px; ctx.stroke(); ctx.setLineDash([]);
+        }
       }
     }
 
