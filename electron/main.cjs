@@ -3,6 +3,7 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, net } = require('el
 const path = require('path');
 const fs = require('fs/promises');
 const { pathToFileURL } = require('url');
+const { setupUpdates, checkForUpdatesByUser } = require('./updater.cjs');
 
 // Serve the built app from app://plan3d/ so module workers (detection, PDF) work reliably.
 protocol.registerSchemesAsPrivileged([
@@ -75,6 +76,14 @@ function createWindow() {
     },
     { role: 'editMenu' },
     { role: 'viewMenu' },
+    {
+      label: 'Help',
+      submenu: [
+        { label: 'Check for updates…', click: () => checkForUpdatesByUser() },
+        { type: 'separator' },
+        { label: `Plan3D version ${app.getVersion()}`, enabled: false },
+      ],
+    },
   ]);
   Menu.setApplicationMenu(menu);
 }
@@ -163,6 +172,7 @@ app.whenReady().then(() => {
     return net.fetch(pathToFileURL(file).toString());
   });
   createWindow();
+  setupUpdates(() => win);
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
