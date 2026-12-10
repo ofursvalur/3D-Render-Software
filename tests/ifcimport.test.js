@@ -182,3 +182,62 @@ END-ISO-10303-21;`;
   assert.equal(doors.length, 1);
   assert.equal(doors[0].style, 'sliding');
 });
+
+test('Revit-style: a site high up and turned, a level 25 cm up, and a wall two storeys high', () => {
+  // The site is 90 m up and turned 30°; storeys say Elevation 0 / 250 / 2800 relative to it. One 6 m wall on the
+  // ground floor reaches the upper floor, where a door is cut into it.
+  const c = Math.cos(Math.PI / 6), s = Math.sin(Math.PI / 6);
+  const text = `ISO-10303-21;
+HEADER;
+FILE_SCHEMA(('IFC2X3'));
+ENDSEC;
+DATA;
+#1=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+#2=IFCUNITASSIGNMENT((#1));
+#3=IFCPROJECT('p',$,'Test project',$,$,$,$,$,#2);
+#9=IFCDIRECTION((0.,0.,1.));
+#10=IFCCARTESIANPOINT((0.,0.,0.));
+#11=IFCAXIS2PLACEMENT3D(#10,$,$);
+#5=IFCCARTESIANPOINT((0.,0.,90000.));
+#6=IFCDIRECTION((${c},${s},0.));
+#7=IFCAXIS2PLACEMENT3D(#5,#9,#6);
+#12=IFCLOCALPLACEMENT($,#7);
+#13=IFCBUILDINGSTOREY('s1',$,'Ground',$,$,#12,$,$,.ELEMENT.,0.);
+#14=IFCCARTESIANPOINT((0.,0.,250.));
+#15=IFCAXIS2PLACEMENT3D(#14,$,$);
+#16=IFCLOCALPLACEMENT(#12,#15);
+#17=IFCBUILDINGSTOREY('s2',$,'Ground step',$,$,#16,$,$,.ELEMENT.,250.);
+#18=IFCCARTESIANPOINT((0.,0.,2800.));
+#19=IFCAXIS2PLACEMENT3D(#18,$,$);
+#20=IFCLOCALPLACEMENT(#12,#19);
+#21=IFCBUILDINGSTOREY('s3',$,'Upper',$,$,#20,$,$,.ELEMENT.,2800.);
+#23=IFCCARTESIANPOINT((3000.,0.));
+#24=IFCAXIS2PLACEMENT2D(#23,$);
+#25=IFCRECTANGLEPROFILEDEF(.AREA.,$,#24,6000.,200.);
+#27=IFCEXTRUDEDAREASOLID(#25,#11,#9,6000.);
+#28=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#27));
+#32=IFCPRODUCTDEFINITIONSHAPE($,$,(#28));
+#30=IFCLOCALPLACEMENT(#12,#11);
+#33=IFCWALLSTANDARDCASE('w1',$,'Basic Wall',$,$,#30,#32,$);
+#70=IFCCARTESIANPOINT((3000.,0.));
+#71=IFCAXIS2PLACEMENT2D(#70,$);
+#72=IFCRECTANGLEPROFILEDEF(.AREA.,$,#71,1000.,200.);
+#73=IFCEXTRUDEDAREASOLID(#72,#11,#9,2100.);
+#74=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#73));
+#75=IFCPRODUCTDEFINITIONSHAPE($,$,(#74));
+#76=IFCDOOR('d1',$,'Balcony door',$,$,#20,#75,$,2100.,1000.);
+#60=IFCRELCONTAINEDINSPATIALSTRUCTURE('r1',$,$,$,(#33),#13);
+#61=IFCRELCONTAINEDINSPATIALSTRUCTURE('r2',$,$,$,(#76),#21);
+ENDSEC;
+END-ISO-10303-21;`;
+  const r = importIfc(text, { ppmFor: () => 100 });
+  assert.deepEqual(r.levels.map((l) => l.name), ['Ground', 'Upper'], 'the step level is part of the ground floor');
+  for (const l of r.levels) {
+    assert.equal(l.walls.length >= 1, true, `${l.name} has the wall`);
+    const w = l.walls[0];
+    assert.ok(Math.min(Math.abs(w.x2 - w.x1), Math.abs(w.y2 - w.y1)) < 0.5, 'squared to the page');
+  }
+  assert.equal(r.levels[0].openings.length, 0);
+  assert.equal(r.levels[1].openings.filter((o) => o.type === 'door').length, 1, 'the door is on the upper floor');
+  assert.ok(near(r.settings.sun.north, 30, 0.2), `north is 30° clockwise from up (got ${r.settings.sun.north})`);
+});

@@ -407,10 +407,12 @@ export function importIfc(text, { ppmFor = () => 50 } = {}) {
 
   // Storeys, bottom up, and which storey each element is on.
   const storeyIds = m.all('IFCBUILDINGSTOREY');
+  // The height of the storey's own placement, in the same coordinates as the elements on it. The Elevation
+  // attribute is often relative to the building, which Revit sets at the site's height above sea level.
   const elevOf = (id) => {
     const en = E(id);
-    const el = typeof en.args[9] === 'number' ? en.args[9] * m.L : null;
-    return el ?? m.placement(en.args[5]).o[2];
+    if (en.args[5]?.ref != null) return m.placement(en.args[5]).o[2];
+    return typeof en.args[9] === 'number' ? en.args[9] * m.L : 0;
   };
   const storeys = storeyIds.map((id) => ({ id, name: str(E(id).args[2]) || str(E(id).args[7]) || 'Floor', elevation: elevOf(id) }))
     .sort((a, b) => a.elevation - b.elevation);
@@ -423,7 +425,16 @@ export function importIfc(text, { ppmFor = () => 50 } = {}) {
     const a = E(id).args;
     for (const r of a[5] || []) if (r?.ref != null && !parent.has(r.ref)) parent.set(r.ref, a[4]?.ref);
   }
-  const storeyIndex = new Map(storeys.map((s, i) => [s.id, i]));
+  // Levels less than a metre apart are one floor: Revit models often have a second level a step up or
+  // down (a split level, a landing, a section of the building on a different floor height).
+  const storeyIndex = new Map();
+  const floors = [];
+  for (const s of storeys) {
+    const f = floors[floors.length - 1];
+    if (f && s.elevation - f.elevation < 1.0) storeyIndex.set(s.id, floors.length - 1);
+    else { storeyIndex.set(s.id, floors.length); floors.push({ ...s }); }
+  }
+  storeys.splice(0, storeys.length, ...floors);
   const storeyOf = (id, z) => {
     for (let p = parent.get(id), k = 0; p != null && k < 20; p = parent.get(p), k++) if (storeyIndex.has(p)) return storeyIndex.get(p);
     // Not in a storey: the one whose floor is just below it.
@@ -499,8 +510,15 @@ export function importIfc(text, { ppmFor = () => 50 } = {}) {
       const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L;
       a = [a[0] + (ux * t) / 2, a[1] + (uy * t) / 2]; b = [b[0] - (ux * t) / 2, b[1] - (uy * t) / 2];
     }
-    perStorey[si].walls.push({ id, a, b, t, ext: external.get(id) });
-    perStorey[si].heights.push(z1 - Math.max(z0, st.elevation));
+    // A wall modelled through several storeys (common in Revit: one outside wall the height of the house)
+    // is a wall on each floor it reaches at least 1.8 m into, as each floor has its own walls here.
+    for (let k = si; k < storeys.length; k++) {
+      const lo = k === si ? Math.max(z0, st.elevation) : storeys[k].elevation;
+      if (k > si && z1 < lo + 1.8) break;
+      const hi = Math.min(z1, storeys[k + 1]?.elevation ?? Infinity);
+      perStorey[k].walls.push({ id, a: [...a], b: [...b], t, ext: external.get(id) });
+      perStorey[k].heights.push(hi - lo);
+    }
   }
 
   // Doors and windows: the hole they fill (or their own shape), placed on the wall they sit in.
@@ -567,6 +585,28 @@ export function importIfc(text, { ppmFor = () => 50 } = {}) {
     perStorey[si].items.push({ type: en.type === 'IFCCOLUMN' ? 'column' : 'stairs', c: r.c, u, len: r.len, wid: Math.max(r.wid, 0.1) });
   }
 
+  // Square to the page: buildings placed at their real angle on the site are turned so that most walls run
+  // across and up the page (drawing, snapping and dimensions all work best that way). North goes with them.
+  const tn = E(m.all('IFCGEOMETRICREPRESENTATIONCONTEXT').find((id) => E(id).args[5]?.ref != null))?.args[5];
+  const tnd = tn ? E(tn.ref)?.args[0] : null;
+  const north0 = Array.isArray(tnd) && tnd.length >= 2 ? Math.atan2(-tnd[0], tnd[1]) : 0; // north, anticlockwise from +y
+  let C = 0, S = 0;
+  for (const s of perStorey) for (const w of s.walls) {
+    const dx = w.b[0] - w.a[0], dy = w.b[1] - w.a[1], L = Math.hypot(dx, dy), a = 4 * Math.atan2(dy, dx);
+    C += L * Math.cos(a); S += L * Math.sin(a);
+  }
+  const turn = Math.abs(C) + Math.abs(S) > 1e-9 ? -Math.atan2(S, C) / 4 : 0; // anticlockwise
+  if (Math.abs(turn) > 0.002) {
+    const c = Math.cos(turn), s = Math.sin(turn);
+    const R = (p) => { const x = p[0] * c - p[1] * s, y = p[0] * s + p[1] * c; p[0] = x; p[1] = y; };
+    for (const st of perStorey) {
+      for (const w of st.walls) { R(w.a); R(w.b); }
+      for (const it of st.items) { it.c = [...it.c]; it.u = [...it.u]; R(it.c); R(it.u); }
+      for (const rm of st.rooms) { rm.at = [...rm.at]; R(rm.at); rm.pts = rm.pts.map((p) => { const q = [...p]; R(q); return q; }); }
+    }
+  }
+  const north = Math.round(((((-(north0 + turn) * 180) / Math.PI) % 360) + 360) % 360 * 10) / 10; // clockwise from up
+
   // Everything on one page: x east → right, y north → up, a few metres round it.
   const allPts = perStorey.flatMap((s) => [...s.walls.flatMap((w) => [w.a, w.b]), ...s.items.map((i) => i.c)]);
   if (!allPts.length) throw new Error('No walls found in this IFC file');
@@ -585,6 +625,7 @@ export function importIfc(text, { ppmFor = () => 50 } = {}) {
   const doorHs = perStorey.flatMap((s) => s.openings.filter((o) => o.type === 'door').map((o) => o.height));
   const winBs = perStorey.flatMap((s) => s.openings.filter((o) => o.type === 'window').map((o) => o.bottom));
   const winTs = perStorey.flatMap((s) => s.openings.filter((o) => o.type === 'window').map((o) => o.bottom + o.height));
+  if (north) settings.sun = { north };
   if (doorHs.length) settings.doorHeight = +median(doorHs).toFixed(2);
   if (winBs.length) { settings.sillHeight = +median(winBs).toFixed(2); settings.windowTop = +median(winTs).toFixed(2); }
   const r2 = (v) => Math.round(v * 100) / 100;
@@ -651,6 +692,15 @@ export function importIfc(text, { ppmFor = () => 50 } = {}) {
     const lvH = sts[k];
     return { name: storeys[k].name, walls, openings, items, ...(lvH > 1.8 && lvH < 8 && Math.abs(lvH - settings.wallHeight) > 0.02 ? { wallHeight: r2(lvH) } : {}) };
   });
+  // Leave out floors with nothing on them (foundation and roof levels with only slabs), keeping room names with their floor.
+  const keep = levels.map((l, k) => l.walls.length > 0 || l.items.length > 0 || roomNames.some((r) => r.level === k));
+  if (keep.some(Boolean) && !keep.every(Boolean)) {
+    const to = []; let n = 0;
+    keep.forEach((kp, k) => { to[k] = kp ? n++ : -1; });
+    levels.splice(0, levels.length, ...levels.filter((_, k) => keep[k]));
+    roomNames.splice(0, roomNames.length, ...roomNames.filter((r) => keep[r.level]).map((r) => ({ ...r, level: to[r.level] })));
+  }
+  counts.storeys = levels.length;
   const project = E(m.all('IFCPROJECT')[0]);
   const building = E(m.all('IFCBUILDING')[0]);
   const name = str(building?.args[2]) || str(project?.args[2]) || str(project?.args[7]) || 'IFC model';

@@ -235,13 +235,13 @@ Every element keeps the same id each time you export the same project, so BIM so
 
 **Open an IFC model…** (welcome screen, File menu, or drop an `.ifc` file on the window) turns a BIM model from Revit, ArchiCAD, BricsCAD, Vectorworks or Plan3D into a new drawing:
 
-- each **storey** becomes a floor, with its wall height;
-- **walls** come in as straight pieces along the middle of their footprint, with their thickness, marked outside or inside (from `IsExternal`, or from which side the outside is on), and joined up at corners;
+- each **storey** becomes a floor, with its wall height; levels less than a metre apart (a step up, a split level) are one floor, and levels with nothing on them (foundation, roof slab) are left out;
+- **walls** come in as straight pieces along the middle of their footprint, with their thickness, marked outside or inside (from `IsExternal`, or from which side the outside is on), and joined up at corners; a wall modelled through several storeys (as Revit often does with outside walls) is on each floor it reaches;
 - **doors and windows** are cut into the walls they sit in, with their width, height and sill (French windows when they reach the floor; double and sliding doors when the file says so);
 - **rooms** (spaces) give their names to the rooms Plan3D finds;
 - **stairs** and **columns** come in as items.
 
-Floor slabs and roofs are left out (Plan3D makes them from the walls), and so are furniture and walls that do not start at a floor, such as gables and parapets. Curved walls come in straight. Files in millimetres, centimetres, feet or inches are scaled to metres. The message afterwards says how much it read. Save it as a project to keep it.
+Floor slabs and roofs are left out (Plan3D makes them from the walls), and so are furniture and walls that do not start at a floor, such as gables and parapets. Curved walls come in straight. Files in millimetres, centimetres, feet or inches are scaled to metres. A building placed at its real angle on the site is turned square to the page, and **North on the plan** (Sun panel) is set to match, so shadow studies stay right. The message afterwards says how much it read. Save it as a project to keep it.
 
 ### Exact room areas
 
