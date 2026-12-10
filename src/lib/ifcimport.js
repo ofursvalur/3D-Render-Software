@@ -68,10 +68,11 @@ export function parseStep(text) {
       throw new Error(`Unexpected "${text[i]}" at ${i}`);
     }
   };
+  // The data ends at the first ENDSEC after DATA (found once: looking for it at every entity is very slow).
+  const endsec = text.indexOf('ENDSEC;', i);
   while (i < n) {
     const h = text.indexOf('#', i);
     if (h < 0) break;
-    const endsec = text.indexOf('ENDSEC;', i);
     if (endsec >= 0 && endsec < h) break;
     i = h + 1;
     let j = i; while (text[j] >= '0' && text[j] <= '9') j++;
@@ -445,6 +446,15 @@ export function importIfc(text, { ppmFor = () => 50 } = {}) {
       }
     }
   }
+  // Types: a door's operation (single swing, double, sliding) is often stated only on its
+  // IfcDoorType (IFC4) or IfcDoorStyle (IFC2x3), linked by IfcRelDefinesByType.
+  const typeText = new Map();
+  for (const id of m.all('IFCRELDEFINESBYTYPE')) {
+    const a = E(id).args, t = m.get(a[5]);
+    if (!t) continue;
+    const txt = t.args.map((v) => v?.e || '').join(' ') + ' ' + str(t.args[2]);
+    for (const r of a[4] || []) typeText.set(r.ref, txt);
+  }
   // Openings: which IfcOpeningElement each door or window fills.
   const fills = new Map();
   for (const id of m.all('IFCRELFILLSELEMENT')) { const a = E(id).args; if (a[5]?.ref != null) fills.set(a[5].ref, a[4]?.ref); }
@@ -521,7 +531,7 @@ export function importIfc(text, { ppmFor = () => 50 } = {}) {
     const statedH = typeof en.args[8] === 'number' ? en.args[8] * m.L : 0;
     const elev = storeys[si].elevation;
     const bottom = Math.max(0, z0 - elev), height = statedH > 0.3 ? statedH : z1 - z0;
-    const op = String(en.args[11]?.e || en.args[10]?.e || '') + ' ' + str(en.args[2]) + ' ' + str(en.args[4]);
+    const op = String(en.args[11]?.e || en.args[10]?.e || '') + ' ' + str(en.args[2]) + ' ' + str(en.args[4]) + ' ' + (typeText.get(id) || '');
     const style = !isDoor ? null : /SLIDING/i.test(op) || /slid/i.test(op) ? 'sliding' : /DOUBLE/i.test(op) ? 'double' : null;
     perStorey[si].openings.push({ wall: best.w, type: isDoor ? 'door' : 'window', s: mid, width, bottom, height, style });
   }
