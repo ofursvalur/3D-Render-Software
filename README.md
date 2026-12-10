@@ -1,5 +1,7 @@
 # Plan3D: floor plan → 3D
 
+> **Early development version.** Plan3D is still being developed. Features are still changing, and some things may not work yet.
+
 Plan3D is a desktop app (Electron + React + Three.js). It reads a scanned floor plan (image or PDF), finds the walls, doors, windows and rooms, and builds a 3D model you can orbit, walk through and export.
 
 ## Installing
