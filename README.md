@@ -12,9 +12,18 @@ From version 1.1.0, Plan3D updates itself. A few seconds after it starts (and ev
 
 ## Publishing a new version
 
-1. Raise `version` in package.json (for example 1.1.0 → 1.2.0) and commit.
-2. Run `npm run dist`. It builds into ./release but never uploads anything.
-3. Create a GitHub release tagged `v` + the version. Attach these three files from ./release: `Plan3D-Setup-<version>.exe`, its `.blockmap` and `latest.yml`. Installed apps read `latest.yml` to find the update. Without it, they won't see the new version.
+GitHub builds and publishes releases itself (see [.github/workflows/build.yml](.github/workflows/build.yml)):
+
+```bash
+npm version minor        # 1.1.0 → 1.2.0: raises the version in package.json, commits and tags v1.2.0
+git push --follow-tags   # GitHub runs the tests, builds the installer and publishes the release
+```
+
+Use `npm version patch` for a small fix (1.2.0 → 1.2.1). Follow the build under the repository's **Actions** tab. A few minutes after it finishes, installed apps find the update. The release gets three files: `Plan3D-Setup-<version>.exe`, its `.blockmap` and `latest.yml`. Installed apps read `latest.yml` to find the new version. Each push to main also runs the tests.
+
+To try a build without publishing it: **Actions → Build → Run workflow**. The installer is then under the run's **Artifacts**.
+
+`npm run dist` builds the same installer locally into ./release and never uploads anything.
 
 ## Getting started (development)
 

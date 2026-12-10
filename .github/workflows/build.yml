@@ -1,0 +1,85 @@
+# Tests on every push to main. On a version tag (v1.2.0 …) also builds the Windows installer and publishes
+# a GitHub release with the three files the in-app updater needs (installer, .blockmap, latest.yml).
+# "Run workflow" by hand builds the installer without publishing it (download it from the run's Artifacts).
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1' # the tests don't start Electron
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  windows:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    permissions:
+      contents: write # to create the release
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+
+      - name: Version
+        id: v
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$V" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $V. Raise the version in package.json and tag v$V."
+            exit 1
+          fi
+
+      - name: Build installer
+        run: npm run dist
+
+      - name: Check the update files
+        run: |
+          V=${{ steps.v.outputs.version }}
+          ls -la release
+          test -f "release/Plan3D-Setup-$V.exe"
+          test -f "release/Plan3D-Setup-$V.exe.blockmap"
+          grep -q "^version: $V$" release/latest.yml
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=${{ steps.v.outputs.version }}
+          sed "s/{{VERSION}}/$V/g" .github/release-notes.md > notes.md
+          gh release create "v$V" \
+            "release/Plan3D-Setup-$V.exe" "release/Plan3D-Setup-$V.exe.blockmap" release/latest.yml \
+            --title "3D Render Software $V" --notes-file notes.md --generate-notes --verify-tag
+
+      - name: Keep the installer (test build)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Plan3D-Setup-${{ steps.v.outputs.version }}
+          path: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
+          retention-days: 7
