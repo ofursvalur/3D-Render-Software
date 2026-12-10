@@ -6,6 +6,8 @@ import { itemStairs, treadLines, flightCorners } from './stairs.js';
 import { openingStyle } from './openings.js';
 import { bandOutline, pathSurface, pathPoints } from './paths.js';
 import { dimensionChains } from './dimchain.js';
+import { buildingOutline, inRing } from './outline.js';
+import { levelText, SPOT_LABEL } from './terrain.js';
 import { FURNITURE, itemHalf, stairRails, balconyRails, arrivesInside, fromLocal } from './furniture.js';
 
 export const PAPERS = { A4: [297, 210], A3: [420, 297], A2: [594, 420] }; // landscape, mm
@@ -86,6 +88,19 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
       return [[s.x1 - ex + nx, s.y1 - ey + ny], [s.x2 + ex + nx, s.y2 + ey + ny], [s.x2 + ex - nx, s.y2 + ey - ny], [s.x1 - ex - nx, s.y1 - ey - ny]]
         .map(([x, y]) => `${X(x)},${Y(y)}`).join(' ');
     };
+
+    // Contour lines of the ground (ground floor), round the building but not through it, within the drawing.
+    if (lv.contours?.length) {
+      const bo = lv.W && lv.H ? buildingOutline(lv.walls, lv.openings, lv.W, lv.H) : [];
+      const inside = (x, y) => bo.some((p) => inRing(x, y, p.outer) && !p.holes.some((h) => inRing(x, y, h)));
+      const m = 1.5 * ppm, [cx0, cy0, cx1, cy1] = [e[0] - m, e[1] - m, e[2] + m, e[3] + m];
+      out.push(`<clipPath id="cl${i}"><rect x="${X(cx0)}" y="${Y(cy0)}" width="${n((cx1 - cx0) * k)}" height="${n((cy1 - cy0) * k)}"/></clipPath><g class="contour" clip-path="url(#cl${i})">`);
+      for (const c of lv.contours) {
+        const d = c.segs.filter(([ax, ay, bx, by]) => !inside((ax + bx) / 2, (ay + by) / 2)).map(([ax, ay, bx, by]) => `M${X(ax)} ${Y(ay)}L${X(bx)} ${Y(by)}`).join('');
+        if (d) out.push(`<path${c.major ? ' class="major"' : ''} d="${d}"/>`);
+      }
+      out.push('</g>');
+    }
 
     // Furniture (under the walls).
     if (furniture) {
@@ -248,7 +263,12 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
 
     // Notes and dimension lines (also when furniture is left out).
     for (const it of lv.items || []) {
-      if (it.type === 'note' && it.text) {
+      if (it.type === 'spot' && Number.isFinite(it.level)) {
+        // A spot height: a cross in a circle, its level above.
+        const x = X(it.x), y = Y(it.y), r = n(0.1 * ppm * k), a = n(0.2 * ppm * k);
+        out.push(`<g class="spot"><circle cx="${x}" cy="${y}" r="${r}"/><path d="M${n(x - a)} ${y}H${n(x + a)}M${x} ${n(y - a)}V${n(y + a)}"/>`
+          + `<text x="${x}" y="${n(y - 0.17 * ppm * k)}" font-size="${n(SPOT_LABEL * ppm * k)}">${levelText(it.level)}</text></g>`);
+      } else if (it.type === 'note' && it.text) {
         const r = (((it.rot || 0) % 360) + 360) % 360, a = r > 90 && r <= 270 ? r - 180 : r;
         out.push(`<text class="note" transform="translate(${X(it.x)} ${Y(it.y)}) rotate(${a})" y="${n((it.d / 1.3) * k * 0.35)}" font-size="${n((it.d / 1.3) * k)}">${esc(it.text)}</text>`);
       } else if (it.type === 'dim') {
@@ -312,6 +332,10 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
     .dim line.ext { stroke: #888; stroke-width: 0.1; }
     .dim.chain text { font-size: 2.2px; font-weight: 400; }
     .note { fill: #111; text-anchor: middle; font-weight: 600; }
+    .contour path { fill: none; stroke: #9a7b4f; stroke-width: 0.12; }
+    .contour path.major { stroke-width: 0.25; }
+    .spot circle, .spot path { fill: none; stroke: #5a3d16; stroke-width: 0.2; }
+    .spot text { fill: #5a3d16; text-anchor: middle; font-weight: 600; }
     .dim text { font-size: 2.8px; fill: #111; text-anchor: middle; font-weight: 600; }
     .rname { font-size: 3.2px; font-weight: 700; fill: #111; text-anchor: middle; }
     .rarea { font-size: 2.6px; fill: #333; text-anchor: middle; }

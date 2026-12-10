@@ -41,6 +41,7 @@ export const ITEM_CLASS = {
   path:     { ifc: 'IfcSlab', type: 'USERDEFINED', h: 0.05 },
   note: null,
   dim: null,
+  spot: null, // spot heights shape the ground; they are not objects
   bench:    { ifc: 'IfcFurniture', type: 'USERDEFINED', h: 0.8 },
   lamp:     { ifc: 'IfcLightFixture', type: 'POINTSOURCE', h: 4.0 },
   car:      null,

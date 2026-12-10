@@ -22,6 +22,7 @@ import { drawFinish } from './lib/textures.js';
 import { STAIR_SHAPES, STAIR_STYLES, stairOptions } from './lib/stairs.js';
 import { PATH_SURFACES, setPathWidth, lineLength } from './lib/paths.js';
 import { noteBox, NOTE_SIZE } from './lib/notes.js';
+import { groundModel, planContours } from './lib/terrain.js';
 import { sunDirection, describeSun } from './lib/sun.js';
 import { DOOR_STYLES, WINDOW_STYLES, openingStyle, openingHeights } from './lib/openings.js';
 import { setUserModels, toBase64, fromBase64, modelHeight } from './lib/usermodels.js';
@@ -430,6 +431,8 @@ export default function App() {
       // Room labels go on the floor being edited, or on the top floor shown when that one is hidden.
       active: shown.includes(li) ? shown.indexOf(li) : shown.length - 1, width: plan.width, height: plan.height, ppm, image: plan, settings, refit: false,
       shownKey: shown.map((i) => levels[i].id).join(','),
+      // Sloped ground from the spot heights on the ground floor, when the ground floor is shown.
+      ground: shown.includes(0) ? { spots: (levels[0].items || []).filter((it) => it.type === 'spot'), floorLevel: settings.groundLevel || 0 } : null,
       // The roof only goes on when every floor is shown, so a floor on its own can be seen into.
       roof: settings.roof !== 'none' && shown.length === levels.length
         ? { kind: settings.roof, pitch: settings.roofPitch, color: settings.roofColor || null, edge: settings.roofEdge,
@@ -438,6 +441,20 @@ export default function App() {
     };
   }, [levels, li, shown3d, roomsAll, roomNamesAll, roomInfoAll, plan, ppm, settings, userModels]);
   const shownIds = model ? model.shownKey.split(',') : [];
+
+  // Spot heights on the ground floor: contour lines on its plan, and the ground's level anywhere (for new spots).
+  const floorLevel = settings.groundLevel || 0;
+  const spotsKey = JSON.stringify((levels[0]?.items || []).filter((it) => it.type === 'spot').map((s) => [s.x, s.y, s.level]));
+  const groundPlan = useMemo(() => {
+    if (!plan) return null;
+    const spots = JSON.parse(spotsKey).map(([x, y, level]) => ({ x, y, level }));
+    const g = groundModel(spots, [], ppm, floorLevel);
+    return {
+      count: spots.length,
+      contours: planContours(spots, ppm, floorLevel, { x0: 0, y0: 0, x1: plan.width, y1: plan.height }),
+      levelAt: (x, y) => (g ? g.natural(x / ppm, y / ppm) + floorLevel : floorLevel),
+    };
+  }, [spotsKey, ppm, floorLevel, plan]);
   /** Turn one floor on or off in 3D (at least one stays on). */
   const toggle3d = (id) => {
     const next = shownIds.includes(id) ? shownIds.filter((x) => x !== id) : [...shownIds, id];
@@ -1158,7 +1175,7 @@ export default function App() {
                   <>
                     <div className="row"><b>{FURNITURE[selItem.type]?.icon} {selModel ? selModel.name : selItem.type === 'model' ? 'Missing 3D model' : FURNITURE[selItem.type]?.name || selItem.type}</b></div>
                     {selItem.type === 'column' && <FacadePicker label="Finish" value={selItem.facade || 'boards-dark'} onPick={(id) => updateItem((x) => ({ ...x, facade: id || 'boards-dark' }))} />}
-                    {FURNITURE[selItem.type]?.site && <p className="muted small">{selItem.type === 'tree' || selItem.type === 'conifer' ? 'Width and depth set the crown; the tree is about 1.4 times (conifer 2.5 times) as tall as it is wide.' : 'Outside item: it shows in 3D and in renders.'}</p>}
+                    {FURNITURE[selItem.type]?.site && selItem.type !== 'spot' && <p className="muted small">{selItem.type === 'tree' || selItem.type === 'conifer' ? 'Width and depth set the crown; the tree is about 1.4 times (conifer 2.5 times) as tall as it is wide.' : 'Outside item: it shows in 3D and in renders.'}</p>}
                     {selItem.type === 'stairs' && (() => {
                       const o = stairOptions(selItem);
                       const seg = (label, list, value, key) => (
@@ -1189,6 +1206,13 @@ export default function App() {
                         <NumField label="Text height (m)" value={selItem.size || NOTE_SIZE} step={0.05} min={0.05} onCommit={(m) => updateItem((x) => ({ ...x, size: m, ...noteBox(x.text, m, ppm) }))} />
                         <p className="muted small">At 1:100 a 0.3 m high text prints 3 mm high.</p>
                       </>
+                    ) : selItem.type === 'spot' ? (
+                      <>
+                        <NumField label="Ground height here (m)" value={selItem.level ?? 0} step={0.1} min={-10000} onCommit={(m) => updateItem((x) => ({ ...x, level: Math.round(m * 100) / 100 }))} />
+                        <NumField label="Ground floor level (m)" value={floorLevel} step={0.1} min={-10000} onCommit={(m) => setSettings((st) => ({ ...st, groundLevel: Math.round(m * 100) / 100 }))} />
+                        <p className="muted small">Heights are levels, and the ground floor level is in the same system. Leave it at 0 to measure from the floor (−0.50 is half a metre below it). Or type the levels from a survey and set the ground floor level to match (for example 24.50). Raise the ground floor level and the house rises out of the ground.</p>
+                        <p className="muted small">{groundPlan?.count >= 3 ? `${groundPlan.count} spot heights shape the ground.` : groundPlan?.count === 2 ? 'Two spot heights: the ground slopes along the line between them. Add a third to shape it freely.' : 'One spot height: the ground is level at this height. Add more to make it slope.'} Next to the house the ground is dug out to floor level; on the downhill side the foundation shows.</p>
+                      </>
                     ) : selItem.type === 'dim' ? (
                       <p className="muted small">{(lineLength(selItem.pts || []) / ppm).toFixed(2)} m. To measure something else, delete it and draw a new one.</p>
                     ) : selItem.type === 'path' ? (
@@ -1216,7 +1240,7 @@ export default function App() {
                         <NumField label="Depth (m)" value={+(selItem.d / ppm).toFixed(3)} step={0.05} min={0.1} onCommit={(m) => updateItem((x) => ({ ...x, d: m * ppm }))} />
                       </>
                     )}
-                    <button className="wide" onClick={() => updateItem((x) => rotateItem(x, 90))} title="Rotate a quarter turn clockwise">⟳ Rotate 90°</button>
+                    {selItem.type !== 'spot' && <button className="wide" onClick={() => updateItem((x) => rotateItem(x, 90))} title="Rotate a quarter turn clockwise">⟳ Rotate 90°</button>}
                     <p className="muted small">Drag it to move it. It snaps to the grid and flat against walls; hold Shift to move it freely.</p>
                     <button className="wide danger" onClick={() => deleteSelection()}>Delete</button>
                   </>
@@ -1225,7 +1249,7 @@ export default function App() {
 
               {tool === 'furniture' && (
                 <Section title="Furniture">
-                  {[['Inside and structure', FURNITURE_TYPES.filter((t) => !FURNITURE[t].site && !FURNITURE[t].note)], ['Outside', FURNITURE_TYPES.filter((t) => FURNITURE[t].site)], ['Notes and dimensions', FURNITURE_TYPES.filter((t) => FURNITURE[t].note)]].map(([title, types]) => (
+                  {[['Inside and structure', FURNITURE_TYPES.filter((t) => !FURNITURE[t].site && !FURNITURE[t].note)], ['Outside', FURNITURE_TYPES.filter((t) => FURNITURE[t].site)], ['Notes and dimensions', FURNITURE_TYPES.filter((t) => FURNITURE[t].note && !FURNITURE[t].site)]].map(([title, types]) => (
                     <div key={title}>
                       <div className="sub-title">{title}</div>
                       <div className="item-grid">
@@ -1259,10 +1283,11 @@ export default function App() {
                   ) : !userModels.length && (
                     <p className="muted small">Trees, cars, people or furniture as .glb files, for example from Blender, SketchUp, Sketchfab or Poly Haven. They are kept inside the project file.</p>
                   )}
-                  {FURNITURE[itemType]?.site && <p className="muted small">Outside items go on the ground floor round the building. Each tree, car and person looks a little different. Set the size after placing: a tree's width is its crown.</p>}
+                  {itemType === 'spot' && <p className="muted small">Click where you know the height of the ground, then type it on the left. With three or more the ground slopes in 3D, and contour lines show on the ground floor plan.{li > 0 ? ' Spot heights belong on the ground floor.' : ''}</p>}
+                  {FURNITURE[itemType]?.site && itemType !== 'spot' && <p className="muted small">Outside items go on the ground floor round the building. Each tree, car and person looks a little different. Set the size after placing: a tree's width is its crown.</p>}
                   {itemType === 'dim' && <p className="muted small">Click the two ends. They catch the ends of walls, doors and windows, otherwise the grid (hold Shift for neither). Dimensions and notes show on the plan and the printed sheets, not in 3D.</p>}
                   {itemType === 'note' && <p className="muted small">Click to place a note, then type its text on the left. Notes and dimensions show on the plan and the printed sheets, not in 3D.</p>}
-                  {itemType === 'dim' ? null : itemType === 'path' ? (
+                  {itemType === 'dim' || itemType === 'spot' ? null : itemType === 'path' ? (
                     <>
                       <div className="field"><span>Surface</span>
                         <div className="seg full">
@@ -1407,7 +1432,7 @@ export default function App() {
               roomNames={roomNames} planOpacity={planOpacity} showRooms={showRooms} underlay={underlay}
               wallThicknessPx={Math.max(1, wallThicknessM * ppm)} doorWidthM={doorWidthM} windowWidthM={windowWidthM} fitKey={fitKey + view}
               gridPx={drawing && showGrid ? ppm : 0} snapPx={drawing ? snapM * ppm : 0} showLengths={showLengths}
-              items={doc.items} wallKind={wallKind} itemType={itemType} itemModel={itemType === 'model' ? userModels.find((m) => m.id === itemModelId) || null : null} itemRot={itemRot} pathOpts={{ surface: pathOpts.surface, pw: pathOpts.w * ppm }} below={li > 0 ? levels[li - 1] : null} gaps={gaps}
+              items={doc.items} wallKind={wallKind} itemType={itemType} itemModel={itemType === 'model' ? userModels.find((m) => m.id === itemModelId) || null : null} itemRot={itemRot} pathOpts={{ surface: pathOpts.surface, pw: pathOpts.w * ppm }} below={li > 0 ? levels[li - 1] : null} gaps={gaps} ground={li === 0 ? groundPlan : null}
             />
             {plan && <div className="hint">{(drawing && toolInfo?.drawHint) || toolInfo?.hint}</div>}
             {plan && (
@@ -1519,7 +1544,7 @@ export default function App() {
       )}
       {askPrint && plan && (
         <PrintModal title={baseName} ppm={ppm} current={li}
-          floors={levels.map((l, i) => ({ ...l, rooms: roomsAll[i]?.rooms || [], roomNames: roomNamesAll[i] || {}, below: levels[i - 1] || null, labels: roomsAll[i]?.labels || null, W: plan.width, H: plan.height }))}
+          floors={levels.map((l, i) => ({ ...l, rooms: roomsAll[i]?.rooms || [], roomNames: roomNamesAll[i] || {}, below: levels[i - 1] || null, labels: roomsAll[i]?.labels || null, W: plan.width, H: plan.height, contours: i === 0 ? groundPlan?.contours : null }))}
           onClose={() => setAskPrint(false)}
           onSave={async (sheet, name) => {
             const p = await savePdf(sheet.html, name, sheet.paper);

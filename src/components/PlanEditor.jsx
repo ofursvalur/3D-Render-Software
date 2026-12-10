@@ -6,6 +6,7 @@ import { itemStairs, treadLines, flightCorners } from '../lib/stairs.js';
 import { openingStyle } from '../lib/openings.js';
 import { makePath, pathPoints, bandOutline, pathSurface } from '../lib/paths.js';
 import { makeNote, makeDim, dimText } from '../lib/notes.js';
+import { makeSpot, levelText, SPOT_LABEL } from '../lib/terrain.js';
 import { FURNITURE, newItem, hitItem, snapItem, snapToWalls, stairRails, balconyRails, arrivesInside, isSite, isNote } from '../lib/furniture.js';
 import { doorSwing } from '../lib/geometry.js';
 import { selSet, selKey, boxSelect, moveParts } from '../lib/selection.js';
@@ -18,7 +19,7 @@ import { selSet, selKey, boxSelect, moveParts } from '../lib/selection.js';
 export default function PlanEditor({
   plan, walls, openings, rooms, labels, ppm, tool, selection = [], onSelect, onCommit, onMeasure, onMove, onRoomPick, cursorRef,
   roomNames, planOpacity, showRooms, wallThicknessPx, doorWidthM, windowWidthM, fitKey,
-  gridPx = 0, snapPx = 0, showLengths = false, items = [], wallKind, itemType = 'bed', itemModel = null, itemRot = 0, below = null, gaps = [], underlay = null, pathOpts = null,
+  gridPx = 0, snapPx = 0, showLengths = false, items = [], wallKind, itemType = 'bed', itemModel = null, itemRot = 0, below = null, gaps = [], underlay = null, pathOpts = null, ground = null,
 }) {
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
@@ -30,7 +31,17 @@ export default function PlanEditor({
   const pathDraft = useRef(null); // points of a path being drawn
   useEffect(() => { pathDraft.current = null; }, [tool, itemType]);
   const props = useRef({});
-  props.current = { walls, openings, rooms, labels, ppm, tool, selection, roomNames, planOpacity, showRooms, wallThicknessPx, doorWidthM, windowWidthM, plan, gridPx, snapPx, showLengths, items, wallKind, itemType, itemModel, itemRot, below, gaps, underlay, pathOpts };
+  props.current = { walls, openings, rooms, labels, ppm, tool, selection, roomNames, planOpacity, showRooms, wallThicknessPx, doorWidthM, windowWidthM, plan, gridPx, snapPx, showLengths, items, wallKind, itemType, itemModel, itemRot, below, gaps, underlay, pathOpts, ground };
+
+  /** A new item of the chosen type (not yet placed). */
+  const freshItem = (id) => {
+    const p = props.current;
+    if (p.itemType === 'note') return makeNote(id, 0, 0, p.ppm, 'Text', undefined, p.itemRot);
+    if (p.itemType === 'spot') return makeSpot(id, 0, 0, p.ppm, 0);
+    return newItem(p.itemType, 0, 0, p.ppm, p.itemRot, p.itemModel);
+  };
+  /** A spot height starts at the height the ground already has there, so placing one changes nothing. */
+  const levelHere = (it) => { if (it.type === 'spot') it.level = Math.round((props.current.ground?.levelAt(it.x, it.y) ?? 0) * 100) / 100; };
 
   /** Where an item ends up when dropped at (x, y): on the grid, then flat against a nearby wall. Shift places it freely. */
   const placeItem = (it, x, y, free) => {
@@ -134,6 +145,18 @@ export default function PlanEditor({
       }
       ctx.restore();
     }
+    // Contour lines of the ground (ground floor, from the spot heights): every fifth one a little stronger.
+    if (p.ground?.contours?.length) {
+      ctx.save();
+      ctx.strokeStyle = '#8a6a3a';
+      for (const c of p.ground.contours) {
+        ctx.globalAlpha = c.major ? 0.7 : 0.4; ctx.lineWidth = (c.major ? 1.4 : 0.8) * px;
+        ctx.beginPath();
+        for (const [ax, ay, bx, by] of c.segs) { ctx.moveTo(ax, ay); ctx.lineTo(bx, by); }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
     for (const it of p.items) {
       drawItem(ctx, it, px, sel.has(`item:${it.id}`), hov?.kind === 'item' && hov.id === it.id, p.ppm);
     }
@@ -165,8 +188,9 @@ export default function PlanEditor({
       ctx.fillStyle = '#c2410c';
       for (const [x, y] of pathDraft.current || []) { ctx.beginPath(); ctx.arc(x, y, 3 * px, 0, Math.PI * 2); ctx.fill(); }
     } else if (p.tool === 'furniture' && ghost.current && !drag.current && FURNITURE[p.itemType] && (p.itemType !== 'model' || p.itemModel)) {
-      const g = p.itemType === 'note' ? makeNote('ghost', 0, 0, p.ppm, 'Text', undefined, p.itemRot) : newItem(p.itemType, 0, 0, p.ppm, p.itemRot, p.itemModel);
+      const g = freshItem('ghost');
       [g.x, g.y] = placeItem(g, ghost.current[0], ghost.current[1], ghost.current.free);
+      levelHere(g);
       ctx.globalAlpha = 0.6; drawItem(ctx, g, px, false, true, p.ppm); ctx.globalAlpha = 1;
     }
 
@@ -496,9 +520,10 @@ export default function PlanEditor({
     }
     if (p.tool === 'furniture') {
       if (!FURNITURE[p.itemType] || (p.itemType === 'model' && !p.itemModel)) return;
-      const it = p.itemType === 'note' ? makeNote(newId('f'), 0, 0, p.ppm, 'Text', undefined, p.itemRot) : newItem(p.itemType, 0, 0, p.ppm, p.itemRot, p.itemModel);
+      const it = freshItem(newId('f'));
       [it.x, it.y] = placeItem(it, pt[0], pt[1], e.shiftKey);
       it.x = r1(it.x); it.y = r1(it.y);
+      levelHere(it);
       onCommit(walls, openings, [...p.items, it]);
       onSelect({ kind: 'item', id: it.id });
       return;
@@ -743,6 +768,22 @@ function drawNote(ctx, it, px, selected, hovered) {
   ctx.restore();
 }
 
+/** A spot height: a small cross in a circle at the point, its level written above. */
+function drawSpot(ctx, it, px, selected, hovered, ppm) {
+  const c = selected ? '#e0a800' : hovered ? '#c2410c' : '#6b4a1f';
+  const r = 0.1 * ppm, arm = 0.2 * ppm;
+  ctx.save();
+  ctx.translate(it.x, it.y);
+  ctx.strokeStyle = c; ctx.lineWidth = Math.max(1.2 * px, 0.02 * ppm);
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.moveTo(-arm, 0); ctx.lineTo(arm, 0); ctx.moveTo(0, -arm); ctx.lineTo(0, arm);
+  ctx.stroke();
+  ctx.fillStyle = c; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  ctx.font = `600 ${SPOT_LABEL * ppm}px system-ui, sans-serif`;
+  ctx.fillText(Number.isFinite(it.level) ? levelText(it.level) : '?', 0, -0.17 * ppm);
+  ctx.restore();
+}
+
 /** A drawn path: the band along its points in its surface colour. */
 function drawPathItem(ctx, it, px, selected, hovered) {
   const o = bandOutline(pathPoints(it), it.pw);
@@ -761,6 +802,7 @@ function drawItem(ctx, it, px, selected, hovered, ppm = 50) {
   if (it.type === 'path') return drawPathItem(ctx, it, px, selected, hovered);
   if (it.type === 'dim') { const [a, b] = pathPoints(it); return drawDimLine(ctx, a, b, px, ppm, selected ? '#e0a800' : hovered ? '#c2410c' : '#2b2f36'); }
   if (it.type === 'note') return drawNote(ctx, it, px, selected, hovered);
+  if (it.type === 'spot') return drawSpot(ctx, it, px, selected, hovered, ppm);
   if (f.site) return drawSiteItem(ctx, it, px, selected, hovered, ppm);
   if (it.type === 'model') return drawModelItem(ctx, it, px, selected, hovered);
   const w = it.w, d = it.d, x0 = -w / 2, y0 = -d / 2;

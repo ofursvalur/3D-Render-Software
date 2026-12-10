@@ -166,6 +166,19 @@ They show in 2D (crowns, car outlines), on the printed plan and in 3D, and are w
 
 Under *Furniture › Outside*, pick **Path** and choose its surface (*Paving*, *Gravel* or *Asphalt*) and width. Click point by point along the path; double-click or press Enter to finish. Backspace takes back the last point and Esc cancels. Points snap to the grid; hold Shift to place them freely. Corners are mitred. A wide asphalt path makes a driveway. Select a path to change its surface or width, move it or rotate it. Paths show in 2D, on the printed plan, in 3D (with their own texture) and in IFC (as a slab on the site, with the surface as its material).
 
+### Sloped ground
+
+Under *Furniture › Outside*, pick **Ground height** and click on the ground floor plan where you know the height of the ground. Then type it under *Ground height here*. It starts at the height the ground already has there, so placing one changes nothing until you type a value.
+
+- **One** spot height makes the ground level at that height, **two** make it slope along the line between them, and **three or more** shape it freely. The ground is the smoothest surface through all of them. A little way past the outermost spot heights it levels off.
+- **Heights are levels.** *Ground floor level* uses the same system. Leave it at 0 to measure from the floor (−0.50 is half a metre below it). Or type the levels from a survey and set the ground floor level to match, for example 24.50. Raising the ground floor level lifts the house out of the ground.
+- **The house sits into the slope.** Next to the house and under it, the ground is never higher than the floor. Uphill it is dug out, with a bank rising away from the house (1 : 2). Downhill the ground stays as measured and a concrete foundation shows.
+- **Outside items follow the ground:** paths drape over it, cars and benches tilt with it, and trees, people and lamps stand upright on it. Items inside the house stay on the floor.
+- **On the plan,** spot heights show their level (+0.50, −1.20), and contour lines show the slope on the ground floor, every fifth one stronger. Both appear on the printed plan, where the contours go around the building, not through it.
+- **Moving around in 3D:** *Walk* and *Street* follow the ground outside, and the camera never dips into a hillside.
+
+Delete the spot heights to make the ground flat again. The ground is not part of the GLB or IFC export.
+
 ### Notes and dimensions
 
 Under *Furniture › Notes and dimensions*:
@@ -260,7 +273,8 @@ src/lib/         3D scene, geometry helpers, furniture catalog, templates, file 
                  your own GLB models (usermodels.js, usermodels3d.js), stairs layout (stairs.js),
                  door and window kinds (openings.js), sun position (sun.js), paths (paths.js),
                  notes and dimension lines (notes.js), dimension chains (dimchain.js),
-                 room schedule and area report (schedule.js), Excel writer (xlsx.js), IFC reader (ifcimport.js)
+                 room schedule and area report (schedule.js), Excel writer (xlsx.js), IFC reader (ifcimport.js),
+                 sloped ground from spot heights and contour lines (terrain.js), ground and foundation in 3D (terrain3d.js)
 src/components/  2D plan editor, 3D viewer
 src/App.jsx      app state, panels, undo/redo
 samples/         sample plans (clean and scanned)

@@ -23,6 +23,9 @@ import { sunDirection } from './sun.js';
 import { modelName } from './usermodels.js';
 import { roofPlan, roofFaces, roofTrim } from './roof.js';
 import { finishTexture, skyTexture } from './textures.js';
+import { buildingOutline } from './outline.js';
+import { groundModel } from './terrain.js';
+import { terrainGeometry, foundation, drape, setOnGround } from './terrain3d.js';
 
 /**
  * Texture coordinates in metres on a box (L along x, h tall, T deep), so repeating textures keep their real size.
@@ -110,6 +113,7 @@ export class Viewer3D {
     ground.receiveShadow = true;
     scene.add(ground);
     this.ground = ground;
+    this._flatGround = ground.geometry; // put back when the ground is level again
     this.look = 'simple';
 
     this.model = new THREE.Group();
@@ -137,7 +141,13 @@ export class Viewer3D {
       const now = performance.now();
       const dt = Math.min(0.05, (now - this.last) / 1000);
       this.last = now;
-      if (this.walking) this._stepWalk(dt); else orbit.update();
+      if (this.walking) this._stepWalk(dt);
+      else {
+        orbit.update();
+        // On sloping ground, never orbit down into the hillside.
+        const t = this.terrain, c = camera.position;
+        if (t) { const floor = t.height(c.x, c.z) + 0.5; if (c.y < floor) c.y = floor; }
+      }
       if (this.composer) this.composer.render(); else renderer.render(scene, camera);
       labels.render(scene, camera);
     };
@@ -227,9 +237,10 @@ export class Viewer3D {
     const r = 0.5 * Math.hypot(size.x, size.z);
     const hfov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * this.camera.aspect);
     const d = (r / Math.tan(hfov / 2)) * 1.05 + 2;
-    const eye = 1.6;
-    this.camera.position.set(center.x + dir.x * d, eye, center.z + dir.z * d);
-    this.orbit.target.set(center.x, Math.min(eye + size.y * 0.25, size.y * 0.5), center.z);
+    const px = center.x + dir.x * d, pz = center.z + dir.z * d;
+    const eye = 1.6 + (this.terrain ? this.terrain.height(px, pz) : 0);
+    this.camera.position.set(px, eye, pz);
+    this.orbit.target.set(center.x, Math.min(1.6 + size.y * 0.25, size.y * 0.5), center.z); // the middle of the house, also from up or down a slope
     this.camera.lookAt(this.orbit.target);
     this.orbit.update();
   }
@@ -416,6 +427,21 @@ export class Viewer3D {
     const H0 = settings.wallHeight;
     const toX = (px) => px * S;
     const toZ = (py) => py * S;
+
+    // Sloped ground from the spot heights on the ground floor (null: level ground, as before).
+    const lv0 = m.ground ? m.levels.find((l, i) => (l.index ?? i) === 0) : null;
+    const outline0 = lv0 ? this._outline(lv0, width, height) : [];
+    const ground = m.ground ? groundModel(m.ground.spots, outline0, ppm, m.ground.floorLevel) : null;
+    this.terrain = ground;
+    this._setGround(ground, ground && { spots: m.ground.spots, outline0, width: width * S, height: height * S });
+    if (ground) {
+      const base = new THREE.MeshStandardMaterial({ color: '#8e8c87', roughness: 0.95 });
+      this._mats.push(base);
+      const f = foundation(ground, outline0, ppm, base);
+      if (f) this.model.add(f);
+    }
+    /** Height of the ground at world x, z (0 on level ground). */
+    const groundAt = (x, z) => (ground ? ground.height(x, z) : 0);
 
     const side = new THREE.MeshStandardMaterial({ color: settings.wallColor || '#f3efe7', roughness: 0.92 });
     const top = new THREE.MeshStandardMaterial({ color: '#3d424a', roughness: 0.8 });
@@ -674,6 +700,11 @@ export class Viewer3D {
         g.name = `${it.type === 'model' ? modelName(it) : FURNITURE[it.type]?.name || it.type} ${it.id}`;
         g.position.set(toX(it.x), 0, toZ(it.y));
         g.rotation.y = (-(it.rot || 0) * Math.PI) / 180;
+        // On sloped ground, outside things on the ground floor stand on it (not those inside the house).
+        if (ground && k === 0 && (FURNITURE[it.type]?.site || it.type === 'model') && !ground.inside(g.position.x, g.position.z)) {
+          if (it.type === 'path') drape(g, groundAt, 0.03);
+          else setOnGround(g, it.type, it.w * S, it.d * S, groundAt);
+        }
         itemGroup.add(g);
       }
 
@@ -755,7 +786,7 @@ export class Viewer3D {
     const size = bb.getSize(new THREE.Vector3());
     const center = bb.getCenter(new THREE.Vector3());
     const a = active || { lv: m.levels[0], elevation: 0 };
-    this.bounds = { center, size, rooms: a.lv.rooms, ppm, labels: a.lv.labels, width, eyeY: a.elevation + 1.6 };
+    this.bounds = { center, size, rooms: a.lv.rooms, ppm, labels: a.lv.labels, width, eyeY: a.elevation + 1.6, groundFloor: (a.lv.index ?? 0) === 0 };
     const allSize = all.getSize(new THREE.Vector3()), allCenter = all.getCenter(new THREE.Vector3());
     const r = Math.max(allSize.x, allSize.z) * 0.75 + 2;
     const sc = this.sun.shadow.camera;
@@ -835,7 +866,15 @@ export class Viewer3D {
     if (k.KeyS || k.ArrowDown) this.walk.moveForward(-speed);
     if (k.KeyA || k.ArrowLeft) this.walk.moveRight(-speed);
     if (k.KeyD || k.ArrowRight) this.walk.moveRight(speed);
-    this.camera.position.y = this.bounds?.eyeY ?? 1.6;
+    this.camera.position.y = this._eyeAt(this.camera.position.x, this.camera.position.z);
+  }
+
+  /** Eye height when walking: on the ground floor and outside the house, 1.6 m above the sloping ground. */
+  _eyeAt(x, z) {
+    const eye = this.bounds?.eyeY ?? 1.6;
+    const t = this.terrain;
+    if (!t || !this.bounds?.groundFloor || t.inside(x, z)) return eye;
+    return t.height(x, z) + 1.6;
   }
 
   exportGLB() {
@@ -848,6 +887,38 @@ export class Viewer3D {
   screenshot() {
     this.renderer.render(this.scene, this.camera);
     return new Promise((resolve) => this.renderer.domElement.toBlob((b) => b.arrayBuffer().then(resolve), 'image/png'));
+  }
+
+  /** The ground floor's outline (plan px), kept while its walls and openings stay the same. */
+  _outline(lv, width, height) {
+    const c = this._outlineCache;
+    if (c && c.walls === lv.walls && c.openings === lv.openings && c.width === width && c.height === height) return c.outline;
+    const outline = buildingOutline(lv.walls, lv.openings, width, height);
+    this._outlineCache = { walls: lv.walls, openings: lv.openings, width, height, outline };
+    return outline;
+  }
+
+  /** The ground mesh: level (the original disc) or shaped by spot heights. Rebuilt only when its shape changes. */
+  _setGround(ground, info) {
+    const g = this.ground;
+    const key = ground ? JSON.stringify([info.spots.map((s) => [s.x, s.y, s.level]), info.outline0, ground.points]) : null;
+    if (key === this._groundKey) return;
+    this._groundKey = key;
+    if (g.geometry !== this._flatGround) g.geometry.dispose();
+    if (!ground) {
+      g.geometry = this._flatGround;
+      g.rotation.x = -Math.PI / 2;
+      g.position.y = -0.02;
+      g.castShadow = false;
+      return;
+    }
+    // Around the building and the spot heights; the plan page when there is no building.
+    const box = ground.box ? { ...ground.box } : { x0: 0, y0: 0, x1: info.width, y1: info.height };
+    for (const p of ground.points) { box.x0 = Math.min(box.x0, p.x); box.x1 = Math.max(box.x1, p.x); box.y0 = Math.min(box.y0, p.y); box.y1 = Math.max(box.y1, p.y); }
+    g.geometry = terrainGeometry(ground, box);
+    g.rotation.x = 0;
+    g.position.y = 0;
+    g.castShadow = true; // hills shade what lies behind them
   }
 
   _clearModel() {

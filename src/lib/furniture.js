@@ -33,6 +33,8 @@ export const FURNITURE = {
   bench:    { name: 'Bench',           icon: '🪑', w: 1.8, d: 0.6,  h: 0.8, color: '#8c6a4f', site: true },
   path:     { name: 'Path',            icon: '〰', w: 1.2, d: 1.2,  h: 0.05, color: '#b9b5ad', site: true, drawn: true },
   lamp:     { name: 'Street lamp',     icon: '💡', w: 0.3, d: 0.3,  h: 4.0, color: '#3b3d42', site: true },
+  // A spot height: the level of the ground at a point (item.level, metres). Three or more shape sloped ground.
+  spot:     { name: 'Ground height',   icon: '⊕',  w: 1.1, d: 0.75, h: 0,   color: '#6b4a1f', site: true, note: true },
   // One of your own GLB models (item.model is its id in the project; see usermodels.js). Not in the list itself.
   // Notes and dimensions: on the plan and the printed sheets only.
   note:     { name: 'Text',            icon: '𝐓', w: 1.0, d: 0.35, h: 0,   color: '#333', note: true },
