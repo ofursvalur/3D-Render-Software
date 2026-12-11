@@ -875,6 +875,16 @@ export default function App() {
     const ids = new Set(buildingWalls.map((w) => w.id));
     commit(doc.walls.map((w) => { if (!ids.has(w.id)) return w; const { roof: _old, ...rest } = w; void _old; return roof ? { ...rest, roof } : rest; }), doc.openings);
   };
+  // A shed or garage built onto the house: its walls marked as a building of their own (its own roof).
+  const selOwnIds = new Set(selWalls.map((w) => w.building).filter(Boolean));
+  const setOwnBuilding = (on) => {
+    const sel = new Set(selWalls.map((w) => w.id)), id = 'b' + Math.random().toString(36).slice(2, 8);
+    commit(doc.walls.map((w) => {
+      if (on) return sel.has(w.id) ? { ...w, building: id } : w;
+      if (!selOwnIds.has(w.building)) return w;
+      const { building: _b, ...rest } = w; void _b; return rest;
+    }), doc.openings);
+  };
   // Changing a wall's type also gives it that type's thickness.
   const setSelWallKind = (kind) => updateWall({ kind, thickness: Math.max(1, thickM[kind] * ppm) });
 
@@ -1228,6 +1238,12 @@ export default function App() {
                     <p className="muted small">Each separate building (a house, a shed beside it) gets its own roof. Colour and edge are the same for all (3D model panel).</p>
                   </>
                 )}
+                {selWalls.length > 0 && (selOwnIds.size > 0
+                  ? <button className="wide" onClick={() => setOwnBuilding(false)}>Join to the building it is built onto</button>
+                  : <>
+                      <button className="wide" onClick={() => setOwnBuilding(true)}>Make {selWalls.length > 1 ? 'these walls' : 'this wall'} a building of their own</button>
+                      <p className="muted small">For a shed or garage built onto the house: select all its walls (Shift-click, or Shift-drag a box), then press this. It then gets a roof of its own; a one-slope roof rises towards the house.</p>
+                    </>)}
                 {selItem && (
                   <>
                     <div className="row"><b>{FURNITURE[selItem.type]?.icon} {selModel ? selModel.name : selItem.type === 'model' ? 'Missing 3D model' : FURNITURE[selItem.type]?.name || selItem.type}</b></div>

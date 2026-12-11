@@ -69,7 +69,18 @@ export function footprint(walls, openings, cellPx, cover = []) {
   const grid = new Uint8Array(nx * ny);
   let any = false;
   for (let i = 0; i < grid.length; i++) if (!out[i]) { grid[i] = 1; any = true; }
-  return any ? { grid, nx, ny, cell: cellPx, ox, oy, solid } : null;
+  // Walls marked as their own building (a shed built onto the house): which cells each set of them covers.
+  const ids = [...new Set(walls.filter((s) => s.building).map((s) => s.building))];
+  let mark = null;
+  if (ids.length) {
+    mark = new Uint16Array(nx * ny);
+    ids.forEach((id, n) => {
+      const m = new Uint8Array(nx * ny);
+      for (const s of walls) if (s.building === id) rasterWall(m, nx, ny, scaled(s), half(s), s.extendEnds ? (s.thickness * k) / 2 : 0.55);
+      for (let i = 0; i < m.length; i++) if (m[i]) mark[i] = n + 1;
+    });
+  }
+  return any ? { grid, nx, ny, cell: cellPx, ox, oy, solid, mark } : null;
 }
 
 /** Grow the covered area by r cells in every direction (square corners). */
@@ -181,27 +192,101 @@ function outerFootprint(walls, openings, ppm, cover = []) {
 /**
  * The separate buildings in a covered area: its 4-connected parts, each as a footprint of its own on the same
  * grid. Parts with less than minIn plan px² of space inside their walls (a fence, a lone wall) are left out.
+ * A part with walls marked as their own building (wall.building) is split: see splitMarked.
  */
 export function buildingParts(fp, minIn) {
   if (!fp) return [];
-  const { grid, nx, ny, cell, solid } = fp;
+  const { grid, nx, ny, cell, solid, mark } = fp;
   const seen = new Uint8Array(nx * ny), parts = [];
   for (let i0 = 0; i0 < grid.length; i0++) {
     if (!grid[i0] || seen[i0]) continue;
     const g = new Uint8Array(nx * ny), stack = [i0];
     seen[i0] = 1;
-    let inside = 0;
+    let marked = false;
     while (stack.length) {
       const i = stack.pop(), x = i % nx;
       g[i] = 1;
-      if (!solid || !solid[i]) inside++;
+      if (mark && mark[i]) marked = true;
       for (const j of [x > 0 ? i - 1 : -1, x < nx - 1 ? i + 1 : -1, i - nx, i + nx]) {
         if (j >= 0 && j < grid.length && grid[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
       }
     }
-    if (inside * cell * cell >= minIn) parts.push({ ...fp, grid: g });
+    for (const q of marked && solid ? splitMarked(fp, g) : [{ grid: g }]) {
+      let inside = 0;
+      for (let i = 0; i < q.grid.length; i++) if (q.grid[i] && (!solid || !solid[i])) inside++;
+      if (inside * cell * cell >= minIn) parts.push({ ...fp, ...q });
+    }
   }
   return parts;
+}
+
+/**
+ * Split one covered area g into the buildings it is made of when some of its walls are marked as their own
+ * building. Each space inside the walls goes to the building most of its walls belong to (unmarked: the main
+ * one); each wall cell to the nearest space, with the main building first, so a shared wall stays with it.
+ * Returns [{ grid, lean }]: lean is the side ('x0', 'x1', 'z0', 'z1') where a marked building leans on another.
+ */
+function splitMarked(fp, g) {
+  const { nx, ny, solid, mark } = fp;
+  const N = nx * ny, lab = new Int32Array(N).fill(-1);
+  const nb = (i) => { const x = i % nx; return [x > 0 ? i - 1 : -1, x < nx - 1 ? i + 1 : -1, i >= nx ? i - nx : -1, i < N - nx ? i + nx : -1]; };
+  // The spaces inside the walls, and whose walls are round each.
+  const seeds = [];
+  for (let i0 = 0; i0 < N; i0++) {
+    if (!g[i0] || solid[i0] || lab[i0] !== -1) continue;
+    const cells = [i0], votes = new Map();
+    lab[i0] = -2;
+    for (let n = 0; n < cells.length; n++) {
+      for (const j of nb(cells[n])) {
+        if (j < 0 || !g[j]) continue;
+        if (solid[j]) { const m = mark[j]; votes.set(m, (votes.get(m) || 0) + 1); } else if (lab[j] === -1) { lab[j] = -2; cells.push(j); }
+      }
+    }
+    let best = 0, bv = votes.get(0) || 0;
+    for (const [m, v] of votes) if (m && v > bv) { best = m; bv = v; }
+    for (const i of cells) lab[i] = best;
+    seeds.push(...cells);
+  }
+  // Wall cells: nearest space, the marked buildings starting a wall's thickness behind.
+  const head = Math.ceil(0.4 / 0.1);
+  const buckets = [[]], dist = new Int32Array(N).fill(1 << 30);
+  for (const i of seeds) {
+    const d = lab[i] ? head : 0;
+    dist[i] = d;
+    (buckets[d] ||= []).push(i);
+  }
+  for (let d = 0; d < buckets.length; d++) {
+    for (const i of buckets[d] || []) {
+      if (dist[i] !== d) continue;
+      for (const j of nb(i)) {
+        if (j < 0 || !g[j] || !solid[j] || dist[j] <= d + 1) continue;
+        dist[j] = d + 1; lab[j] = lab[i];
+        (buckets[d + 1] ||= []).push(j);
+      }
+    }
+  }
+  for (let i = 0; i < N; i++) if (g[i] && lab[i] < 0) lab[i] = 0;
+  // Each building's cells, in connected pieces.
+  const out = [], seen = new Uint8Array(N);
+  for (let i0 = 0; i0 < N; i0++) {
+    if (!g[i0] || seen[i0]) continue;
+    const L = lab[i0], grid = new Uint8Array(N), stack = [i0];
+    seen[i0] = 1;
+    const side = { x0: 0, x1: 0, z0: 0, z1: 0 };
+    while (stack.length) {
+      const i = stack.pop();
+      grid[i] = 1;
+      const [l, r, u, d] = nb(i);
+      for (const [j, k] of [[l, 'x0'], [r, 'x1'], [u, 'z0'], [d, 'z1']]) {
+        if (j < 0 || !g[j]) continue;
+        if (lab[j] !== L) side[k]++;
+        else if (!seen[j]) { seen[j] = 1; stack.push(j); }
+      }
+    }
+    const lean = L ? Object.keys(side).reduce((a, b) => (side[b] > side[a] ? b : a)) : null;
+    out.push({ grid, lean: lean && side[lean] ? lean : null });
+  }
+  return out;
 }
 
 /** Whether plan point (x, y) px lies on a covered cell of footprint fp. */
@@ -264,7 +349,7 @@ export function buildingRoofs(levels, ppm, base) {
       const opts = { ...base, ...(own || {}) };
       if (!opts.kind || opts.kind === 'none') continue;
       if (opts.kind === 'flat' && opts.edge === 'parapet') opts.overhang = 0; // the parapet stands on the wall
-      const rp = planFromFootprint(part, ppm, opts);
+      const rp = planFromFootprint(part, ppm, { ...opts, lean: part.lean });
       if (rp) out.push({ level: k, rp, opts });
     }
     if (fp) higher.push(fp);
@@ -273,7 +358,7 @@ export function buildingRoofs(levels, ppm, base) {
 }
 
 /** The roof over one covered area (see roofPlan). */
-export function planFromFootprint(fp, ppm, { kind = 'gable', pitch = 30, overhang = 0.4 } = {}) {
+export function planFromFootprint(fp, ppm, { kind = 'gable', pitch = 30, overhang = 0.4, lean = null } = {}) {
   if (!fp || kind === 'none') return null;
   const S = 1 / ppm;
   if (kind === 'flat') {
@@ -284,11 +369,13 @@ export function planFromFootprint(fp, ppm, { kind = 'gable', pitch = 30, overhan
   const b = bbox(fp).map((v) => v * S);
   const [wx0, wz0, wx1, wz1] = b;
   const x0 = wx0 - overhang, z0 = wz0 - overhang, x1 = wx1 + overhang, z1 = wz1 + overhang;
-  const alongX = wx1 - wx0 >= wz1 - wz0; // the ridge runs along the longer side
+  // The ridge runs along the longer side; a mono-pitch roof leaning on another building rises towards it.
+  const leans = kind === 'shed' && lean;
+  const alongX = leans ? lean[0] === 'z' : wx1 - wx0 >= wz1 - wz0;
   const half = (alongX ? wz1 - wz0 : wx1 - wx0) / 2;
   const tan = Math.tan((Math.max(kind === 'shed' ? 2 : 5, Math.min(60, pitch)) * Math.PI) / 180);
   // A mono-pitch roof spans the whole width, so it rises twice as much at the same pitch.
-  return { kind, x0, z0, x1, z1, wall: b, alongX, rise: (kind === 'shed' ? 2 : 1) * half * tan, eaveDrop: overhang * tan };
+  return { kind, x0, z0, x1, z1, wall: b, alongX, rise: (kind === 'shed' ? 2 : 1) * half * tan, eaveDrop: overhang * tan, ...(leans && lean[1] === '1' ? { highEnd: true } : {}) };
 }
 
 /**
@@ -305,8 +392,14 @@ export function roofFaces(rp) {
   const P = (u, y, v) => (alongX ? [u, y, v] : [v, y, u]);
   const lo = -eaveDrop;
   if (rp.kind === 'shed') {
-    // High along v0 (the wall line there is at y = rise), low along v1.
+    // High along v0 (the wall line there is at y = rise), low along v1; highEnd: the other way round.
     const hi = rise + eaveDrop;
+    if (rp.highEnd) {
+      const m = (v0 + v1);
+      const f = roofFaces({ ...rp, highEnd: false });
+      const flip = (face) => face.map((p) => (alongX ? [p[0], p[1], m - p[2]] : [m - p[0], p[1], p[2]])).reverse();
+      return { tiles: f.tiles.map(flip), gables: f.gables.map(flip) };
+    }
     return {
       tiles: [[P(u0, hi, v0), P(u0, lo, v1), P(u1, lo, v1), P(u1, hi, v0)]],
       // The end walls rise to a sloping top; the high side wall goes up the full rise.

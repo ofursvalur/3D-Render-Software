@@ -158,3 +158,45 @@ test('a house and a shed beside it: a roof each, the shed with its own kind; a f
   const levels = [{ walls: [...box(), ...shed()], openings: [] }, { walls: box('u'), openings: [] }];
   assert.deepEqual(buildingRoofs(levels, PPM, base).map((r) => r.level).sort(), [0, 1]);
 });
+
+test('a shed built onto the house: one building until its walls are marked, then a lean-to roof of its own', async () => {
+  const { buildingRoofs, wallBuildings } = await import('../src/lib/roof.js');
+  // A 3.5 × 5 m shed against the house's right wall (x = 350).
+  const shed = (mark) => [
+    { id: 'a1', x1: 350, y1: 80, x2: 420, y2: 80, thickness: 6, extendEnds: true, kind: 'exterior' },
+    { id: 'a2', x1: 420, y1: 80, x2: 420, y2: 180, thickness: 6, extendEnds: true, kind: 'exterior' },
+    { id: 'a3', x1: 420, y1: 180, x2: 350, y2: 180, thickness: 6, extendEnds: true, kind: 'exterior' },
+  ].map((w) => (mark ? { ...w, building: 'b1' } : w));
+  const base = { kind: 'gable', pitch: 30, overhang: 0.4 };
+
+  const one = wallBuildings([...box(), ...shed(false)], [], PPM);
+  assert.equal(one.get('a2'), one.get('top'), 'unmarked: part of the house');
+  assert.equal(buildingRoofs([{ walls: [...box(), ...shed(false)], openings: [] }], PPM, base).length, 1);
+
+  const two = wallBuildings([...box(), ...shed(true)], [], PPM);
+  assert.notEqual(two.get('a2'), two.get('top'), 'marked: a building of its own');
+  assert.equal(two.get('rgt'), two.get('top'), 'the shared wall stays with the house');
+  assert.equal(two.get('a1'), two.get('a3'));
+
+  const walls = [...box(), ...shed(true).map((w) => (w.id === 'a2' ? { ...w, roof: { kind: 'shed', pitch: 10, overhang: 0.2 } } : w))];
+  const roofs = buildingRoofs([{ walls, openings: [] }], PPM, base);
+  assert.equal(roofs.length, 2);
+  const house = roofs.find((r) => r.rp.kind === 'gable'), lean = roofs.find((r) => r.rp.kind === 'shed');
+  assert.ok(house.rp.wall[2] < 18, `the house roof stops at its own wall (${house.rp.wall})`);
+  assert.ok(lean.rp.wall[0] > 17.4 && lean.rp.wall[2] < 21.5, `the shed roof spans the shed only (${lean.rp.wall})`);
+  // It rises towards the house: the high edge is on the house side (small x).
+  const pts = roofFaces(lean.rp).tiles[0];
+  const top = Math.max(...pts.map((p) => p[1]));
+  assert.ok(pts.filter((p) => p[1] === top).every((p) => p[0] < 18.5), 'high side against the house');
+
+  // On the other side of a house it leans the other way.
+  const left = [
+    { id: 'c1', x1: 50, y1: 80, x2: -20, y2: 80, thickness: 6, extendEnds: true, kind: 'exterior', building: 'b2', roof: { kind: 'shed', pitch: 10, overhang: 0.2 } },
+    { id: 'c2', x1: -20, y1: 80, x2: -20, y2: 180, thickness: 6, extendEnds: true, kind: 'exterior', building: 'b2' },
+    { id: 'c3', x1: -20, y1: 180, x2: 50, y2: 180, thickness: 6, extendEnds: true, kind: 'exterior', building: 'b2' },
+  ].map((w) => ({ ...w, x1: w.x1 + 100, x2: w.x2 + 100 }));
+  const moved = box().map((w) => ({ ...w, x1: w.x1 + 100, x2: w.x2 + 100 }));
+  const r2 = buildingRoofs([{ walls: [...moved, ...left], openings: [] }], PPM, base).find((r) => r.rp.kind === 'shed');
+  const p2 = roofFaces(r2.rp).tiles[0], t2 = Math.max(...p2.map((p) => p[1]));
+  assert.ok(p2.filter((p) => p[1] === t2).every((p) => p[0] > 7), 'high side against the house on the left too');
+});
