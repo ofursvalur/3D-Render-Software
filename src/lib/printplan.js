@@ -109,7 +109,15 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
         if (it.type === 'path') {
           // Rotated with the item already: drawn in plan coordinates.
           const o = bandOutline(it.pts || [], it.pw || 0);
-          if (o.length) out.push(`<g transform="translate(${X(it.x)} ${Y(it.y)}) rotate(${it.rot || 0})" class="furn"><polygon class="path" style="fill:${pathSurface(it.surface).color}" points="${o.map(([x, y]) => `${n(x * k)},${n(y * k)}`).join(' ')}"/></g>`);
+          const P = (pts) => pts.map(([x, y]) => `${n(x * k)},${n(y * k)}`).join(' ');
+          let marks = '';
+          if (it.surface === 'street') {
+            // Kerb lines just inside the edges, and the dashed centre line on streets 4 m wide or more.
+            const kb = bandOutline(it.pts || [], (it.pw || 0) - 0.15 * ppm), h = kb.length / 2;
+            marks = `<polyline class="kerb" points="${P(kb.slice(0, h))}"/><polyline class="kerb" points="${P(kb.slice(h))}"/>`
+              + ((it.pw || 0) >= 4 * ppm ? `<polyline class="centre" style="stroke-dasharray:${n(3 * ppm * k)}" points="${P(it.pts || [])}"/>` : '');
+          }
+          if (o.length) out.push(`<g transform="translate(${X(it.x)} ${Y(it.y)}) rotate(${it.rot || 0})" class="furn"><polygon class="path" style="fill:${pathSurface(it.surface).color}" points="${P(o)}"/>${marks}</g>`);
           continue;
         }
         const own = it.type === 'model' ? userModel(it.model) : null;
@@ -322,6 +330,8 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
     .furn rect.solid, .furn circle.solid, .furn ellipse.solid { fill: #3b3d42; stroke: #2b2f36; }
     .furn ellipse, .furn polygon { fill: none; stroke: #8a8f98; stroke-width: 0.15; }
     .furn .path { fill-opacity: 0.35; stroke: #8a8f98; stroke-width: 0.15; }
+    .furn .kerb { fill: none; stroke: #8a8f98; stroke-width: 0.15; }
+    .furn .centre { fill: none; stroke: #6b7079; stroke-width: 0.2; }
     .furn .plant { fill: rgba(90, 150, 60, 0.18); stroke: #5f8a4a; }
     .void { fill: none; stroke: #8a8f98; stroke-width: 0.2; stroke-dasharray: 1 0.7; }
     .rail { stroke: #2b2f36; stroke-width: 0.45; stroke-linecap: square; }

@@ -166,7 +166,7 @@ They show in 2D (crowns, car outlines), on the printed plan and in 3D, and are w
 
 ### Paths and driveways
 
-Under *Furniture › Outside*, pick **Path** and choose its surface (*Paving*, *Gravel* or *Asphalt*) and width. Click point by point along the path; double-click or press Enter to finish. Backspace takes back the last point and Esc cancels. Points snap to the grid; hold Shift to place them freely. Corners are mitred. A wide asphalt path makes a driveway. Select a path to change its surface or width, move it or rotate it. Paths show in 2D, on the printed plan, in 3D (with their own texture) and in IFC (as a slab on the site, with the surface as its material).
+Under *Furniture › Outside*, pick **Path** and choose its surface (*Paving*, *Gravel*, *Asphalt* or *Street*) and width. Click point by point along the path; double-click or press Enter to finish. Backspace takes back the last point and Esc cancels. Points snap to the grid; hold Shift to place them freely. Corners are mitred. A wide asphalt path makes a driveway. *Street* is asphalt with a kerb along each edge and, from 4 m wide, a dashed centre line; choosing it makes a narrow path 6 m wide. Put a **Car** or **Street lamp** (also under *Outside*) on or beside it. Select a path to change its surface or width, move it or rotate it. Paths show in 2D, on the printed plan, in 3D (with their own texture) and in IFC (as a slab on the site, with the surface as its material).
 
 ### Sloped ground
 

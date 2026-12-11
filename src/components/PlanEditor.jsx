@@ -784,8 +784,8 @@ function drawSpot(ctx, it, px, selected, hovered, ppm) {
   ctx.restore();
 }
 
-/** A drawn path: the band along its points in its surface colour. */
-function drawPathItem(ctx, it, px, selected, hovered) {
+/** A drawn path: the band along its points in its surface colour; a street also its kerbs and dashed centre line. */
+function drawPathItem(ctx, it, px, selected, hovered, ppm = 50) {
   const o = bandOutline(pathPoints(it), it.pw);
   if (!o.length) return;
   ctx.save();
@@ -793,13 +793,24 @@ function drawPathItem(ctx, it, px, selected, hovered) {
   ctx.fillStyle = pathSurface(it.surface).color; ctx.globalAlpha = hovered || selected ? 0.85 : 0.65; ctx.fill();
   ctx.globalAlpha = 1;
   ctx.lineWidth = (selected ? 2.5 : 1) * px; ctx.strokeStyle = selected ? '#e0a800' : '#5b6170'; ctx.stroke();
+  if (it.surface === 'street') {
+    const pts = pathPoints(it);
+    // Kerbs: a light line just inside each edge.
+    ctx.strokeStyle = '#c9c7c1'; ctx.lineWidth = 0.15 * ppm;
+    const k = bandOutline(pts, it.pw - 0.15 * ppm), n = k.length / 2;
+    for (const side of [k.slice(0, n), k.slice(n)]) { ctx.beginPath(); side.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke(); }
+    if (it.pw >= 4 * ppm) {
+      ctx.setLineDash([3 * ppm, 3 * ppm]); ctx.strokeStyle = '#eeece6'; ctx.lineWidth = 0.12 * ppm;
+      ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
+    }
+  }
   ctx.restore();
 }
 
 /** A piece of furniture seen from above: footprint, a few details, and its name when it fits. */
 function drawItem(ctx, it, px, selected, hovered, ppm = 50) {
   const f = FURNITURE[it.type] || { name: it.type };
-  if (it.type === 'path') return drawPathItem(ctx, it, px, selected, hovered);
+  if (it.type === 'path') return drawPathItem(ctx, it, px, selected, hovered, ppm);
   if (it.type === 'dim') { const [a, b] = pathPoints(it); return drawDimLine(ctx, a, b, px, ppm, selected ? '#e0a800' : hovered ? '#c2410c' : '#2b2f36'); }
   if (it.type === 'note') return drawNote(ctx, it, px, selected, hovered);
   if (it.type === 'spot') return drawSpot(ctx, it, px, selected, hovered, ppm);

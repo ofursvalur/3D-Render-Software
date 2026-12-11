@@ -1219,7 +1219,7 @@ export default function App() {
                       <>
                         <div className="field"><span>Surface</span>
                           <div className="seg full">
-                            {PATH_SURFACES.map((f) => <button key={f.id} className={(selItem.surface || 'paving') === f.id ? 'active' : ''} onClick={() => updateItem((x) => ({ ...x, surface: f.id }))}>{f.name}</button>)}
+                            {PATH_SURFACES.map((f) => <button key={f.id} className={(selItem.surface || 'paving') === f.id ? 'active' : ''} onClick={() => updateItem((x) => { const y = { ...x, surface: f.id }; return f.width && (x.pw || 0) < 4 * ppm ? setPathWidth(y, f.width * ppm) : y; })}>{f.name}</button>)}
                           </div>
                         </div>
                         <NumField label="Width (m)" value={+((selItem.pw || 0) / ppm).toFixed(3)} step={0.1} min={0.3} onCommit={(m) => updateItem((x) => setPathWidth(x, m * ppm))} />
@@ -1291,11 +1291,11 @@ export default function App() {
                     <>
                       <div className="field"><span>Surface</span>
                         <div className="seg full">
-                          {PATH_SURFACES.map((f) => <button key={f.id} className={pathOpts.surface === f.id ? 'active' : ''} onClick={() => setPathOpts((o) => ({ ...o, surface: f.id }))}>{f.name}</button>)}
+                          {PATH_SURFACES.map((f) => <button key={f.id} className={pathOpts.surface === f.id ? 'active' : ''} onClick={() => setPathOpts((o) => ({ ...o, surface: f.id, ...(f.width && o.w < 4 ? { w: f.width } : {}) }))}>{f.name}</button>)}
                         </div>
                       </div>
                       <NumField label="Width (m)" value={pathOpts.w} step={0.1} min={0.3} onCommit={(m) => setPathOpts((o) => ({ ...o, w: m }))} />
-                      <p className="muted small">Click point by point along the path; double-click or press Enter to finish. Backspace takes back the last point, Esc cancels. Points snap to the grid; hold Shift to place them freely. A wide asphalt path makes a driveway.</p>
+                      <p className="muted small">Click point by point along the path; double-click or press Enter to finish. Backspace takes back the last point, Esc cancels. Points snap to the grid; hold Shift to place them freely. A wide asphalt path makes a driveway; Street adds kerbs and a dashed centre line (from 4 m wide).</p>
                     </>
                   ) : <button className="wide" onClick={() => setItemRot((r) => (r + 90) % 360)}>⟳ Rotate before placing ({itemRot}°)</button>}
                 </Section>

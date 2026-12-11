@@ -37,6 +37,9 @@ function sharedMats() {
     paving: new THREE.MeshStandardMaterial({ map: finishTexture({ id: 'pavers', color: '#b9b5ad', pattern: 'pavers', size: 0.4, tile: 2 }), roughness: 0.9 }),
     gravel: new THREE.MeshStandardMaterial({ map: canvasTexture(drawGravel(256)), roughness: 1 }),
     asphalt: new THREE.MeshStandardMaterial({ color: '#4d5054', roughness: 0.95 }),
+    street: new THREE.MeshStandardMaterial({ color: '#46494d', roughness: 0.95 }),
+    roadLine: new THREE.MeshStandardMaterial({ color: '#e9e7e0', roughness: 0.7 }),
+    kerb: new THREE.MeshStandardMaterial({ color: '#a7a59f', roughness: 0.9 }),
   };
   return shared;
 }
@@ -168,8 +171,41 @@ export function buildPath(pts, pw, surface) {
   o.position.y = 0.02;
   o.receiveShadow = true;
   g.add(o);
+  if (surface === 'street') streetMarks(g, pts, pw, S);
   g.traverse((q) => { q.userData.site = true; }); // not part of the building when framing the camera
   return g;
+}
+
+/** A street's dashed centre line (3 m line, 3 m gap) and a 15 cm kerb, 12 cm high, along each edge. */
+function streetMarks(g, pts, pw, S) {
+  const flat = (geo, m, y) => { const o = new THREE.Mesh(geo, m); o.position.y = y; o.receiveShadow = true; g.add(o); return o; };
+  const DASH = 3, GAP = 3, LW = 0.12, KW = 0.15, KH = 0.12;
+  let run = 0; // distance along the street, so dashes carry on round corners
+  for (let i = 1; i < pts.length; i++) {
+    const [x0, z0] = pts[i - 1], [x1, z1] = pts[i];
+    const L = Math.hypot(x1 - x0, z1 - z0);
+    if (L < 1e-6) continue;
+    const ux = (x1 - x0) / L, uz = (z1 - z0) / L, ang = Math.atan2(-uz, ux);
+    if (pw >= 4) {
+      for (let s = -(run % (DASH + GAP)); s < L; s += DASH + GAP) {
+        const a = Math.max(0, s), b = Math.min(L, s + DASH);
+        if (b - a < 0.05) continue;
+        const m = (a + b) / 2;
+        const o = flat(new THREE.BoxGeometry(b - a, 0.004, LW), S.roadLine, 0.024);
+        o.position.x = x0 + ux * m; o.position.z = z0 + uz * m; o.rotation.y = ang;
+      }
+    }
+    run += L;
+    // Kerbs: straight pieces along each side; the outline's corners are close enough for a kerb.
+    for (const side of [1, -1]) {
+      const off = (pw / 2 - KW / 2) * side;
+      const k = new THREE.Mesh(new THREE.BoxGeometry(L + (i < pts.length - 1 ? KW : 0), KH, KW), S.kerb);
+      k.position.set((x0 + x1) / 2 - uz * off, 0.02 + KH / 2, (z0 + z1) / 2 + ux * off);
+      k.rotation.y = ang;
+      k.castShadow = true; k.receiveShadow = true;
+      g.add(k);
+    }
+  }
 }
 
 /** Gravel: small light and dark stones. */

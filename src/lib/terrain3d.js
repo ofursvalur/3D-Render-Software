@@ -93,11 +93,19 @@ export function foundation(ground, outline, ppm, material) {
 const UP = new THREE.Vector3(0, 1, 0);
 
 /**
- * Lay the flat meshes of an object (a path, laid out in the xz plane) on the ground: every vertex `lift`
- * above it. The object must already have its position and turn; it is cut into small enough triangles first.
+ * Lay an object (a path, laid out in the xz plane) on the ground: its lowest part `lift` above it, the rest
+ * (kerbs) as high above that again. It must already have its position and turn; it is cut into small triangles first.
  */
 export function drape(obj, heightAt, lift = 0.03) {
   obj.updateMatrixWorld(true);
+  // Parts keep their height above the lowest one (a street's kerbs stand on it); that one goes onto the ground.
+  let base = Infinity;
+  const w = new THREE.Vector3();
+  obj.traverse((o) => {
+    if (!o.isMesh) return;
+    const p = o.geometry.attributes.position;
+    for (let i = 0; i < p.count; i++) base = Math.min(base, w.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld).y);
+  });
   obj.traverse((o) => {
     if (!o.isMesh) return;
     const mod = new TessellateModifier(0.5, 10);
@@ -109,7 +117,7 @@ export function drape(obj, heightAt, lift = 0.03) {
     const p = geo.attributes.position, v = new THREE.Vector3();
     for (let i = 0; i < p.count; i++) {
       v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld);
-      const dy = heightAt(v.x, v.z) + lift - v.y;
+      const dy = heightAt(v.x, v.z) + lift - base;
       p.setXYZ(i, p.getX(i) + up.x * dy, p.getY(i) + up.y * dy, p.getZ(i) + up.z * dy);
     }
     p.needsUpdate = true;

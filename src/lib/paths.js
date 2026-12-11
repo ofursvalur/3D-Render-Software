@@ -6,6 +6,8 @@ export const PATH_SURFACES = [
   { id: 'paving', name: 'Paving', color: '#b9b5ad' },
   { id: 'gravel', name: 'Gravel', color: '#cbbfa6' },
   { id: 'asphalt', name: 'Asphalt', color: '#55585c' },
+  // A street: asphalt with a dashed centre line and a kerb along each edge; 6 m wide unless set otherwise.
+  { id: 'street', name: 'Street', color: '#4a4d51', width: 6 },
 ];
 export const pathSurface = (id) => PATH_SURFACES.find((s) => s.id === id) || PATH_SURFACES[0];
 
