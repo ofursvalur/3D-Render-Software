@@ -13,7 +13,7 @@ import { openingHeights, openingStyle, openingName } from './openings.js';
 import { FURNITURE, balconyRails, stairRails, arrivesInside } from './furniture.js';
 import { floorFinish, WALL_PAINTS, facadeFinish } from './finishes.js';
 import { buildingOutline, ringArea, ringLength } from './outline.js';
-import { roofPlan, roofFaces, roofTrim } from './roof.js';
+import { buildingRoofs, roofFaces, roofTrim } from './roof.js';
 
 /** What each furniture type is in a building model, and how tall it is (metres). */
 export const ITEM_CLASS = {
@@ -200,34 +200,29 @@ export function buildModel(project) {
     return { id: `L${k}`, name: lv.name, index: k, elevation: elevations[k], height: SH, wallHeight: H, walls, spaces, slab, items, railings };
   });
 
-  // Roof over the top floor.
-  let roof = null;
-  if (settings.roof && settings.roof !== 'none' && levels.length) {
-    const top = levels[levels.length - 1];
-    const H = levelWallHeight(top, settings);
-    const parapet = settings.roof === 'flat' && settings.roofEdge === 'parapet';
-    const rp = roofPlan(top.walls, top.openings, ppm, { kind: settings.roof, pitch: settings.roofPitch, overhang: parapet ? 0 : settings.roofOverhang,
-      cover: (top.items || []).filter((it) => it.type === 'landing' || it.type === 'column') });
-    if (rp) {
-      // Scene coordinates (x, y up from the wall tops, z) → model coordinates relative to the top storey.
-      const M = ([x, y, z]) => [x - ox * S, oy * S - z, H + y];
-      // Edge trim as vertical faces: a fascia hangs down from its edge, a parapet stands on it.
-      const trim = roofTrim(rp, settings.roofEdge);
-      const face = (p, down) => {
-        const dy = down ? -p.h : p.h;
-        return { pts: [M(p.a), M(p.b), M([p.b[0], p.b[1] + dy, p.b[2]]), M([p.a[0], p.a[1] + dy, p.a[2]])], t: p.t, n: [p.n[0], -p.n[1], 0] };
-      };
-      const fascia = trim.fascia.map((p) => face(p, true)), parapets = trim.parapet.map((p) => face(p, false));
-      if (rp.kind === 'flat') {
-        roof = { kind: 'flat', storey: levels.length - 1, boxes: rp.rects.map(([x0, z0, x1, z1]) => ({ x0: x0 - ox * S, x1: x1 - ox * S, y0: oy * S - z1, y1: oy * S - z0, z: H, t: 0.22 })), fascia, parapets };
-      } else {
-        const f = roofFaces(rp);
-        roof = { kind: rp.kind, storey: levels.length - 1, tiles: f.tiles.map((fc) => fc.map(M)), gables: f.gables.map((fc) => fc.map(M)), t: 0.15, fascia, parapets };
-      }
+  // Roofs: one for each separate building, on its own top storey.
+  const roofs = [];
+  const base = { kind: settings.roof || 'none', pitch: settings.roofPitch, overhang: settings.roofOverhang, edge: settings.roofEdge };
+  for (const { level, rp } of levels.length ? buildingRoofs(levels, ppm, base) : []) {
+    const H = levelWallHeight(levels[level], settings);
+    // Scene coordinates (x, y up from the wall tops, z) → model coordinates relative to the roof's storey.
+    const M = ([x, y, z]) => [x - ox * S, oy * S - z, H + y];
+    // Edge trim as vertical faces: a fascia hangs down from its edge, a parapet stands on it.
+    const trim = roofTrim(rp, settings.roofEdge);
+    const face = (p, down) => {
+      const dy = down ? -p.h : p.h;
+      return { pts: [M(p.a), M(p.b), M([p.b[0], p.b[1] + dy, p.b[2]]), M([p.a[0], p.a[1] + dy, p.a[2]])], t: p.t, n: [p.n[0], -p.n[1], 0] };
+    };
+    const fascia = trim.fascia.map((p) => face(p, true)), parapets = trim.parapet.map((p) => face(p, false));
+    if (rp.kind === 'flat') {
+      roofs.push({ kind: 'flat', storey: level, boxes: rp.rects.map(([x0, z0, x1, z1]) => ({ x0: x0 - ox * S, x1: x1 - ox * S, y0: oy * S - z1, y1: oy * S - z0, z: H, t: 0.22 })), fascia, parapets });
+    } else {
+      const f = roofFaces(rp);
+      roofs.push({ kind: rp.kind, storey: level, tiles: f.tiles.map((fc) => fc.map(M)), gables: f.gables.map((fc) => fc.map(M)), t: 0.15, fascia, parapets });
     }
   }
 
-  return { name: project.name || 'Plan3D project', storeys, roof, origin: { ox, oy, ppm } };
+  return { name: project.name || 'Plan3D project', storeys, roofs, origin: { ox, oy, ppm } };
 }
 
 /** The four corners of an item's footprint, in plan px. */

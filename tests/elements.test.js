@@ -125,3 +125,36 @@ test('IFC: columns, a gallery with railings, a parapet and wall finishes', () =>
   assert.equal(col.h, 2.6, 'top-floor columns reach the roof');
   assert.equal(m.storeys[0].items.find((it) => it.kind === 'column').h, 2.85, 'lower columns go floor to floor');
 });
+
+test('a house and a shed beside it: a roof each, the shed with its own kind; a fence gets none', async () => {
+  const { buildingRoofs, wallBuildings } = await import('../src/lib/roof.js');
+  // The house (15 × 10 m) and a 3 × 2.5 m shed 2 m to its right; a free-standing fence below.
+  const shed = (roof) => [
+    { id: 's1', x1: 390, y1: 50, x2: 450, y2: 50, thickness: 4, extendEnds: true, kind: 'exterior', ...(roof ? { roof } : {}) },
+    { id: 's2', x1: 450, y1: 50, x2: 450, y2: 100, thickness: 4, extendEnds: true, kind: 'exterior' },
+    { id: 's3', x1: 450, y1: 100, x2: 390, y2: 100, thickness: 4, extendEnds: true, kind: 'exterior' },
+    { id: 's4', x1: 390, y1: 100, x2: 390, y2: 50, thickness: 4, extendEnds: true, kind: 'exterior' },
+  ];
+  const fence = { id: 'f', x1: 50, y1: 290, x2: 350, y2: 290, thickness: 2, extendEnds: false, kind: 'exterior' };
+  const base = { kind: 'gable', pitch: 30, overhang: 0.4 };
+
+  const b = wallBuildings([...box(), ...shed(), fence], [], PPM);
+  assert.equal(b.get('top'), b.get('rgt'), 'the house walls are one building');
+  assert.notEqual(b.get('top'), b.get('s1'), 'the shed is another');
+  assert.equal(b.get('s1'), b.get('s3'));
+  assert.equal(b.has('f'), false, 'a fence is not a building');
+
+  const two = buildingRoofs([{ walls: [...box(), ...shed(), fence], openings: [] }], PPM, base);
+  assert.equal(two.length, 2, 'one roof each, none on the fence');
+  const widths = two.map((r) => r.rp.wall[2] - r.rp.wall[0]).sort((x, y) => x - y);
+  assert.ok(widths[0] < 4 && widths[1] > 14, `each roof spans its own building (${widths})`);
+
+  const own = buildingRoofs([{ walls: [...box(), ...shed({ kind: 'shed', pitch: 8, overhang: 0.2 })], openings: [] }], PPM, base);
+  assert.deepEqual(own.map((r) => r.rp.kind).sort(), ['gable', 'shed'], 'the shed has its own mono-pitch roof');
+  const none = buildingRoofs([{ walls: [...box(), ...shed({ kind: 'gable', pitch: 30, overhang: 0.3 })], openings: [] }], PPM, { ...base, kind: 'none' });
+  assert.equal(none.length, 1, 'only the shed has a roof when the others have none');
+
+  // A two-storey house and a one-storey shed: the house's roof on the upper floor, the shed's on the ground floor.
+  const levels = [{ walls: [...box(), ...shed()], openings: [] }, { walls: box('u'), openings: [] }];
+  assert.deepEqual(buildingRoofs(levels, PPM, base).map((r) => r.level).sort(), [0, 1]);
+});

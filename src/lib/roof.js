@@ -69,7 +69,7 @@ export function footprint(walls, openings, cellPx, cover = []) {
   const grid = new Uint8Array(nx * ny);
   let any = false;
   for (let i = 0; i < grid.length; i++) if (!out[i]) { grid[i] = 1; any = true; }
-  return any ? { grid, nx, ny, cell: cellPx, ox, oy } : null;
+  return any ? { grid, nx, ny, cell: cellPx, ox, oy, solid } : null;
 }
 
 /** Grow the covered area by r cells in every direction (square corners). */
@@ -168,10 +168,113 @@ export function outlineEdges(fp) {
  */
 export function roofPlan(walls, openings, ppm, { kind = 'gable', pitch = 30, overhang = 0.4, cover = [] } = {}) {
   if (kind === 'none') return null;
+  return planFromFootprint(outerFootprint(walls, openings, ppm, cover), ppm, { kind, pitch, overhang });
+}
+
+/** The covered area of one floor, from its outside walls when walls have types (interior walls never change it). */
+function outerFootprint(walls, openings, ppm, cover = []) {
   const typed = walls.some((w) => w.kind);
   const outer = typed ? walls.filter((w) => w.kind === 'exterior') : walls;
-  let fp = footprint(outer.length >= 3 ? outer : walls, openings, Math.max(1, 0.1 * ppm), cover);
-  if (!fp) return null;
+  return footprint(outer.length >= 3 ? outer : walls, openings, Math.max(1, 0.1 * ppm), cover);
+}
+
+/**
+ * The separate buildings in a covered area: its 4-connected parts, each as a footprint of its own on the same
+ * grid. Parts with less than minIn plan px² of space inside their walls (a fence, a lone wall) are left out.
+ */
+export function buildingParts(fp, minIn) {
+  if (!fp) return [];
+  const { grid, nx, ny, cell, solid } = fp;
+  const seen = new Uint8Array(nx * ny), parts = [];
+  for (let i0 = 0; i0 < grid.length; i0++) {
+    if (!grid[i0] || seen[i0]) continue;
+    const g = new Uint8Array(nx * ny), stack = [i0];
+    seen[i0] = 1;
+    let inside = 0;
+    while (stack.length) {
+      const i = stack.pop(), x = i % nx;
+      g[i] = 1;
+      if (!solid || !solid[i]) inside++;
+      for (const j of [x > 0 ? i - 1 : -1, x < nx - 1 ? i + 1 : -1, i - nx, i + nx]) {
+        if (j >= 0 && j < grid.length && grid[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+      }
+    }
+    if (inside * cell * cell >= minIn) parts.push({ ...fp, grid: g });
+  }
+  return parts;
+}
+
+/** Whether plan point (x, y) px lies on a covered cell of footprint fp. */
+export function coversPoint(fp, x, y) {
+  const cx = Math.floor((x - fp.ox) / fp.cell), cy = Math.floor((y - fp.oy) / fp.cell);
+  return cx >= 0 && cy >= 0 && cx < fp.nx && cy < fp.ny && !!fp.grid[cy * fp.nx + cx];
+}
+
+/** A covered cell's centre near the middle of a footprint (plan px): a point that is surely in that building. */
+function partPoint(fp) {
+  const b = bbox(fp);
+  const mx = (b[0] + b[2]) / 2, my = (b[1] + b[3]) / 2;
+  let best = null, bd = Infinity;
+  for (let y = 0; y < fp.ny; y++) for (let x = 0; x < fp.nx; x++) {
+    if (!fp.grid[y * fp.nx + x]) continue;
+    const px = fp.ox + (x + 0.5) * fp.cell, py = fp.oy + (y + 0.5) * fp.cell, d = (px - mx) ** 2 + (py - my) ** 2;
+    if (d < bd) { bd = d; best = [px, py]; }
+  }
+  return best;
+}
+
+const wallMid = (w) => [(w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2];
+
+/**
+ * Which separate building each wall of a floor belongs to: a Map wall id → building number (0, 1, …).
+ * Walls outside every building (fences, lone walls) are not in it.
+ */
+export function wallBuildings(walls, openings, ppm) {
+  const parts = buildingParts(outerFootprint(walls, openings, ppm), ppm * ppm);
+  const out = new Map();
+  for (const w of walls) {
+    const [x, y] = wallMid(w);
+    const k = parts.findIndex((p) => coversPoint(p, x, y));
+    if (k >= 0) out.set(w.id, k);
+  }
+  return out;
+}
+
+/**
+ * The roofs of all buildings: each separate building gets its own, on the highest floor it has (a one-storey
+ * shed beside a two-storey house is roofed at its own height). levels: bottom up, [{ walls, openings, items }] in
+ * plan px. base: { kind, pitch, overhang, color, edge } for every building; a building whose walls carry
+ * roof: { kind, pitch, overhang } has its own instead (from any of its walls, on that floor or below).
+ * Returns [{ level, rp (as roofPlan), opts }].
+ */
+export function buildingRoofs(levels, ppm, base) {
+  const out = [], higher = [];
+  for (let k = levels.length - 1; k >= 0; k--) {
+    const lv = levels[k];
+    const cover = (lv.items || []).filter((it) => it.type === 'landing' || it.type === 'column');
+    const fp = lv.walls?.length ? outerFootprint(lv.walls, lv.openings || [], ppm, cover) : null;
+    for (const part of buildingParts(fp, ppm * ppm)) {
+      const pt = partPoint(part);
+      if (pt && higher.some((h) => coversPoint(h, pt[0], pt[1]))) continue; // a floor above has the roof
+      let own = null;
+      for (let j = k; j >= 0 && !own; j--) {
+        const w = (levels[j].walls || []).find((x) => x.roof && coversPoint(part, ...wallMid(x)));
+        if (w) own = w.roof;
+      }
+      const opts = { ...base, ...(own || {}) };
+      if (!opts.kind || opts.kind === 'none') continue;
+      if (opts.kind === 'flat' && opts.edge === 'parapet') opts.overhang = 0; // the parapet stands on the wall
+      const rp = planFromFootprint(part, ppm, opts);
+      if (rp) out.push({ level: k, rp, opts });
+    }
+    if (fp) higher.push(fp);
+  }
+  return out;
+}
+
+/** The roof over one covered area (see roofPlan). */
+export function planFromFootprint(fp, ppm, { kind = 'gable', pitch = 30, overhang = 0.4 } = {}) {
+  if (!fp || kind === 'none') return null;
   const S = 1 / ppm;
   if (kind === 'flat') {
     const big = dilate(fp, Math.round(overhang / 0.1));

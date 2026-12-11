@@ -21,7 +21,7 @@ import { stairLayout, stairOptions } from './stairs.js';
 import { openingStyle, openingHeights } from './openings.js';
 import { sunDirection } from './sun.js';
 import { modelName } from './usermodels.js';
-import { roofPlan, roofFaces, roofTrim } from './roof.js';
+import { buildingRoofs, roofFaces, roofTrim } from './roof.js';
 import { finishTexture, skyTexture } from './textures.js';
 import { buildingOutline } from './outline.js';
 import { groundModel } from './terrain.js';
@@ -504,6 +504,8 @@ export class Viewer3D {
 
     this.labelObjs = [];
     let active = null;
+    // Roofs: one for each separate building, on its own top floor (only when all floors are shown).
+    const roofs = m.roof ? buildingRoofs(m.levels, ppm, m.roof) : [];
     m.levels.forEach((lv, li) => {
       const group = new THREE.Group();
       group.name = lv.name || `Floor ${li}`;
@@ -743,7 +745,7 @@ export class Viewer3D {
       if (li === m.active || (m.active == null && li === 0)) {
         active = { lv, elevation: lv.elevation || 0, wallGroup, floor };
         // No labels under a roof, or on a floor covered by the floors shown above it.
-        const covered = li < m.levels.length - 1 || (m.roof && m.roof.kind !== 'none');
+        const covered = li < m.levels.length - 1 || roofs.some((r) => r.level === li);
         if (settings.showLabels && lv.rooms && !covered) {
           for (const r of lv.rooms) {
             const name = lv.roomNames?.[r.id];
@@ -762,13 +764,11 @@ export class Viewer3D {
       }
     });
 
-    // Roof over the top floor, when it is in view.
-    if (m.roof && m.roof.kind !== 'none') {
-      const lv = m.levels[m.levels.length - 1];
-      const H = lv.wallH > 0 ? lv.wallH : H0; // the top floor's own wall height
-      // Balconies (galleries) and columns on the top floor are under the roof.
-      const cover = (lv.items || []).filter((it) => it.type === 'landing' || it.type === 'column');
-      const roof = this._buildRoof(roofPlan(lv.walls, lv.openings, ppm, { ...m.roof, cover }), outside, { color: m.roof.color, edge: m.roof.edge, H: (lv.elevation || 0) + H });
+    // The roofs, when they are in view.
+    for (const r of roofs) {
+      const lv = m.levels[r.level];
+      const H = lv.wallH > 0 ? lv.wallH : H0; // that floor's own wall height
+      const roof = this._buildRoof(r.rp, outside, { color: r.opts.color, edge: r.opts.edge, H: (lv.elevation || 0) + H });
       if (roof) { roof.position.y = (lv.elevation || 0) + H; this.model.add(roof); }
     }
 

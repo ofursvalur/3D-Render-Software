@@ -317,10 +317,9 @@ export function writeIfc(model, opts = {}) {
       material('Steel', e);
     }
 
-    // The roof sits on the top storey.
-    if (model.roof && model.roof.storey === st.index) {
-      const r = model.roof;
-      const k = `roof/${st.id}`;
+    // Roofs sit on the storey of the building's top floor (the first keeps the id it always had).
+    (model.roofs || []).filter((r) => r.storey === st.index).forEach((r, ri) => {
+      const k = ri ? `roof/${st.id}/${ri}` : `roof/${st.id}`;
       let solids, st2;
       if (r.kind === 'flat') {
         solids = r.boxes.map((b) => extrude(rect((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, b.x1 - b.x0, b.y1 - b.y0), b.t, b.z));
@@ -337,7 +336,9 @@ export function writeIfc(model, opts = {}) {
       (r.gables || []).forEach((g, i) => {
         // Gable walls: thickened towards the middle of the building.
         const c = g.reduce((s, p) => [s[0] + p[0] / g.length, s[1] + p[1] / g.length], [0, 0]);
-        const mid = model.storeys[st.index].walls.reduce((s, w, _, a) => [s[0] + (w.a[0] + w.b[0]) / (2 * a.length), s[1] + (w.a[1] + w.b[1]) / (2 * a.length)], [0, 0]);
+        // The middle of this roof (its building, not the whole floor: there may be a shed beside it).
+        const tp = (r.tiles || []).flat();
+        const mid = tp.reduce((s, p) => [s[0] + p[0] / tp.length, s[1] + p[1] / tp.length], [0, 0]);
         const gw = add(`IFCWALL(${gid(`${k}/gable/${i}`)},${oh},'Gable wall',$,$,${place(spl, [0, 0, 0])},${shape([planar(g, 0.2, [mid[0] - c[0], mid[1] - c[1], 0])], C.exterior)},$,.STANDARD.)`);
         contained.push(gw);
         pset(`${k}/gable/${i}`, [gw], 'Pset_WallCommon', { IsExternal: true });
@@ -347,7 +348,7 @@ export function writeIfc(model, opts = {}) {
         contained.push(pw);
         pset(`${k}/parapet/${i}`, [pw], 'Pset_WallCommon', { IsExternal: true });
       });
-    }
+    });
 
     if (contained.length) rels.push(`IFCRELCONTAINEDINSPATIALSTRUCTURE(${gid(`rel/contains/${st.id}`)},${oh},$,$,${list(contained)},${storey})`);
   }

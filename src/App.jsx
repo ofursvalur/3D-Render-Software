@@ -16,6 +16,7 @@ import { fitFloor, transformFloor, thenTransform, wallBox } from './lib/align.js
 import { buildModel } from './lib/bim.js';
 import { writeIfc } from './lib/ifc.js';
 import { importIfc } from './lib/ifcimport.js';
+import { wallBuildings } from './lib/roof.js';
 import { levelsToMetres, levelsFromMetres, roomsToMetres, roomsFromMetres, shiftLevels, levelsExtent } from './lib/projectfile.js';
 import { FLOOR_FINISHES, WALL_PAINTS, DEFAULT_WALL, floorFinish, FACADES, DEFAULT_FACADE, facadeFinish, FRAME_COLORS, ROOF_COLORS } from './lib/finishes.js';
 import { drawFinish } from './lib/textures.js';
@@ -461,11 +462,10 @@ export default function App() {
       shownKey: shown.map((i) => levels[i].id).join(','),
       // Sloped ground from the spot heights on the ground floor, when the ground floor is shown.
       ground: shown.includes(0) ? { spots: (levels[0].items || []).filter((it) => it.type === 'spot'), floorLevel: settings.groundLevel || 0 } : null,
-      // The roof only goes on when every floor is shown, so a floor on its own can be seen into.
-      roof: settings.roof !== 'none' && shown.length === levels.length
-        ? { kind: settings.roof, pitch: settings.roofPitch, color: settings.roofColor || null, edge: settings.roofEdge,
-          // A parapet stands on the outer walls: no overhang.
-          overhang: settings.roof === 'flat' && settings.roofEdge === 'parapet' ? 0 : settings.roofOverhang } : null,
+      // Roofs only go on when every floor is shown, so a floor on its own can be seen into. This is every
+      // building's roof unless its walls carry one of their own (Selection panel); a parapet means no overhang.
+      roof: shown.length === levels.length
+        ? { kind: settings.roof, pitch: settings.roofPitch, color: settings.roofColor || null, edge: settings.roofEdge, overhang: settings.roofOverhang } : null,
     };
   }, [levels, li, shown3d, roomsAll, roomNamesAll, roomInfoAll, plan, ppm, settings, userModels]);
   const shownIds = model ? model.shownKey.split(',') : [];
@@ -865,6 +865,16 @@ export default function App() {
     const ids = new Set(selWalls.map((w) => w.id));
     commit(doc.walls.map((w) => { if (!ids.has(w.id)) return w; const { facade, ...rest } = w; return id ? { ...rest, facade: id } : rest; }), doc.openings);
   };
+  // The separate buildings on this floor (a house, a shed beside it): which one each wall belongs to.
+  const buildingOfWall = useMemo(() => (doc ? wallBuildings(doc.walls, doc.openings, ppm) : new Map()), [doc?.walls, doc?.openings, ppm]);
+  // The walls of the building(s) the selected walls belong to, and that building's own roof if it has one.
+  const selBuildings = new Set(selWalls.map((w) => buildingOfWall.get(w.id)).filter((k) => k != null));
+  const buildingWalls = selBuildings.size ? doc.walls.filter((w) => selBuildings.has(buildingOfWall.get(w.id))) : [];
+  const buildingRoof = buildingWalls.find((w) => w.roof)?.roof || null;
+  const setBuildingRoof = (roof) => {
+    const ids = new Set(buildingWalls.map((w) => w.id));
+    commit(doc.walls.map((w) => { if (!ids.has(w.id)) return w; const { roof: _old, ...rest } = w; void _old; return roof ? { ...rest, roof } : rest; }), doc.openings);
+  };
   // Changing a wall's type also gives it that type's thickness.
   const setSelWallKind = (kind) => updateWall({ kind, thickness: Math.max(1, thickM[kind] * ppm) });
 
@@ -1200,6 +1210,24 @@ export default function App() {
                   <FacadePicker label={`Outside finish of these ${selWalls.length} walls`} value={selWalls.every((w) => w.facade === selWalls[0].facade) ? selWalls[0].facade || '' : null}
                     building={settings.facade} onPick={setWallsFacade} />
                 )}
+                {buildingWalls.length > 0 && (
+                  <>
+                    <label className="field"><span>{selBuildings.size > 1 ? 'Roof of these buildings' : 'Roof of this building'}</span>
+                      <select value={buildingRoof ? buildingRoof.kind : 'same'}
+                        onChange={(e) => { const v = e.target.value; setBuildingRoof(v === 'same' ? null : { kind: v, pitch: buildingRoof?.pitch ?? settings.roofPitch, overhang: buildingRoof?.overhang ?? settings.roofOverhang }); }}>
+                        <option value="same">Same as the others ({ROOF_KINDS.find(([k]) => k === settings.roof)?.[1] || 'No roof'})</option>
+                        {ROOF_KINDS.map(([k, name]) => <option key={k} value={k}>{name}</option>)}
+                      </select>
+                    </label>
+                    {buildingRoof && buildingRoof.kind !== 'none' && (<>
+                      {buildingRoof.kind !== 'flat' && <NumField label="Its roof pitch (°)" value={buildingRoof.pitch} step={1} min={buildingRoof.kind === 'shed' ? 2 : 10}
+                        onCommit={(v) => setBuildingRoof({ ...buildingRoof, pitch: Math.max(buildingRoof.kind === 'shed' ? 2 : 10, Math.min(50, v)) })} />}
+                      <NumField label="Its overhang (m)" value={buildingRoof.overhang} step={0.05} min={0}
+                        onCommit={(v) => setBuildingRoof({ ...buildingRoof, overhang: Math.max(0, Math.min(1.2, v)) })} />
+                    </>)}
+                    <p className="muted small">Each separate building (a house, a shed beside it) gets its own roof. Colour and edge are the same for all (3D model panel).</p>
+                  </>
+                )}
                 {selItem && (
                   <>
                     <div className="row"><b>{FURNITURE[selItem.type]?.icon} {selModel ? selModel.name : selItem.type === 'model' ? 'Missing 3D model' : FURNITURE[selItem.type]?.name || selItem.type}</b></div>
@@ -1377,13 +1405,10 @@ export default function App() {
                 </label>
                 <label className="field"><span>Roof</span>
                   <select value={settings.roof} onChange={set('roof')}>
-                    <option value="none">No roof</option>
-                    <option value="flat">Flat</option>
-                    <option value="shed">Mono-pitch (one slope)</option>
-                    <option value="gable">Gable (two slopes)</option>
-                    <option value="hip">Hip (four slopes)</option>
+                    {ROOF_KINDS.map(([k, name]) => <option key={k} value={k}>{name}</option>)}
                   </select>
                 </label>
+                <p className="muted small">To give one building (a shed, a garage) a different roof, select one of its walls.</p>
                 {settings.roof !== 'none' && (<>
                   {settings.roof !== 'flat' && <Slider label="Roof pitch" value={settings.roofPitch} min={settings.roof === 'shed' ? 2 : 10} max={50} step={1} fmt={(v) => `${v}°`} onChange={(v) => setSettings((st) => ({ ...st, roofPitch: v }))} />}
                   {!(settings.roof === 'flat' && settings.roofEdge === 'parapet') && <Slider label="Overhang" value={settings.roofOverhang} min={0} max={1.2} step={0.05} fmt={(v) => `${v.toFixed(2)} m`} onChange={(v) => setSettings((st) => ({ ...st, roofOverhang: v }))} />}
@@ -1402,7 +1427,7 @@ export default function App() {
                       ))}
                     </div>
                   </div>
-                  <p className="muted small">The roof covers the top floor{levels.length > 1 ? ' and shows when it is in view' : ''}. Room labels are hidden under it. {settings.roof !== 'flat' && 'A sloped roof spans the outer rectangle of the building; use Flat for L- and U-shaped plans.'}</p>
+                  <p className="muted small">Each separate building gets its own roof on its top floor{levels.length > 1 ? '; roofs show when all floors are in view' : ''}. Room labels are hidden under them. {settings.roof !== 'flat' && 'A sloped roof spans the outer rectangle of its building; use Flat for L- and U-shaped plans.'}</p>
                 </>)}
                 <label className="field"><span>Room labels in 3D</span>
                   <select value={settings.showLabels ? settings.labelMode : 'off'}
@@ -1712,6 +1737,7 @@ function PageSizer({ page, onApply }) {
   );
 }
 
+const ROOF_KINDS = [['none', 'No roof'], ['flat', 'Flat'], ['shed', 'Mono-pitch (one slope)'], ['gable', 'Gable (two slopes)'], ['hip', 'Hip (four slopes)']];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 /** Sun for shadow studies: place, date, time and where north is on the plan. */
 function SunPanel({ sun, onChange }) {
