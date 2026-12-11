@@ -164,6 +164,19 @@ ipcMain.handle('save-pdf', async (_e, { html, defaultName, pageSize }) => {
   }
 });
 
+// After the graphics process crashes, Chromium stops giving the page 3D for a while; Plan3D is nothing without
+// its 3D view, so let it start 3D again (the view rebuilds itself when its drawing surface is lost).
+app.disableDomainBlockingFor3DAPIs();
+// Crashes of the graphics or page process go to plan3d.log in the app's data folder, to find their cause later.
+app.on('child-process-gone', (_e, d) => {
+  const line = `${new Date().toISOString()} ${d.type} process gone: ${d.reason} (exit code ${d.exitCode})${d.name ? ` ${d.name}` : ''}\n`;
+  require('fs').appendFile(path.join(app.getPath('userData'), 'plan3d.log'), line, () => {});
+});
+app.on('render-process-gone', (_e, _wc, d) => {
+  const line = `${new Date().toISOString()} page process gone: ${d.reason} (exit code ${d.exitCode})\n`;
+  require('fs').appendFile(path.join(app.getPath('userData'), 'plan3d.log'), line, () => {});
+});
+
 app.whenReady().then(() => {
   protocol.handle('app', (req) => {
     const rel = decodeURIComponent(new URL(req.url).pathname).replace(/^\/+/, '');

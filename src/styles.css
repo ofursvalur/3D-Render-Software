@@ -114,6 +114,12 @@ input[type=range] { width: 100%; accent-color: var(--accent); padding: 0; backgr
   padding: 6px 12px; border-radius: 6px; font-size: 12px; color: #c9ced8; pointer-events: none; white-space: nowrap;
 }
 .walk-help { background: rgba(255,122,47,.9); color: #1a0e06; font-weight: 600; }
+.viewer3d-trouble {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: 360px; z-index: 5;
+  background: rgba(16,18,22,.9); color: #e6e9ef; padding: 14px 16px; border-radius: 8px; font-size: 13px; text-align: center;
+}
+.viewer3d-trouble p { margin: 0 0 8px; }
+.viewer3d-trouble p:last-child { margin: 0; }
 
 .welcome { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; transition: background .15s; }
 .welcome.drag { background: rgba(255,122,47,.08); outline: 2px dashed var(--accent); outline-offset: -14px; }

@@ -10,6 +10,8 @@ Download the latest **Plan3D-Setup-….exe** from [Releases](https://github.com/
 
 From version 1.1.0, Plan3D updates itself. A few seconds after it starts (and every few hours), it checks the Releases page for a newer version and downloads it in the background. When the download is ready, it asks you to restart. If you choose Later, the update is installed when you close Plan3D. You can also check by hand with **Help → Check for updates…**. If an update doesn't arrive, look in `%APPDATA%\Plan3D\update.log`.
 
+If the graphics card resets while Plan3D is open, the 3D view starts itself again after a moment. Crashes of the graphics or page process are written to `%APPDATA%\Plan3D\plan3d.log`.
+
 ## Publishing a new version
 
 GitHub builds and publishes releases itself (see [.github/workflows/build.yml](.github/workflows/build.yml)):
