@@ -16,7 +16,7 @@ import { fitFloor, transformFloor, thenTransform, wallBox } from './lib/align.js
 import { buildModel } from './lib/bim.js';
 import { writeIfc } from './lib/ifc.js';
 import { importIfc } from './lib/ifcimport.js';
-import { levelsToMetres, levelsFromMetres, roomsToMetres, roomsFromMetres } from './lib/projectfile.js';
+import { levelsToMetres, levelsFromMetres, roomsToMetres, roomsFromMetres, shiftLevels, levelsExtent } from './lib/projectfile.js';
 import { FLOOR_FINISHES, WALL_PAINTS, DEFAULT_WALL, floorFinish, FACADES, DEFAULT_FACADE, facadeFinish, FRAME_COLORS, ROOF_COLORS } from './lib/finishes.js';
 import { drawFinish } from './lib/textures.js';
 import { STAIR_SHAPES, STAIR_STYLES, stairOptions } from './lib/stairs.js';
@@ -381,6 +381,34 @@ export default function App() {
       notify('Could not read that plan: ' + e.message);
     } finally { setBusy(''); }
   };
+  /**
+   * Make the drawing page larger or smaller (w × h m). where: 'around' adds or takes the space evenly round the
+   * drawing, 'after' on the right and below, 'before' on the left and above. Everything on every floor keeps its
+   * place relative to the rest. The drawing is reopened from metres, so the scale can change with the size.
+   */
+  const resizePage = async (w, h, where) => {
+    if (!drawing || !page) return;
+    w = Math.round(w * 10) / 10; h = Math.round(h * 10) / 10;
+    if (w === page.w && h === page.h) return;
+    const f = where === 'around' ? 0.5 : where === 'before' ? 1 : 0;
+    const dx = Math.round((w - page.w) * f * 10) / 10, dy = Math.round((h - page.h) * f * 10) / 10;
+    const lvM = shiftLevels(levelsToMetres(plainLevels(), ppm), dx, dy);
+    const ext = levelsExtent(lvM);
+    if (ext && (ext[0] < -0.01 || ext[1] < -0.01 || ext[2] > w + 0.01 || ext[3] > h + 0.01)) {
+      const need = [Math.ceil(ext[2] - ext[0] + 1), Math.ceil(ext[3] - ext[1] + 1)];
+      return notify(`The drawing would not fit on a ${w} × ${h} m page here. It needs about ${need[0]} × ${need[1]} m; try a larger page, or putting the space elsewhere.`);
+    }
+    const rooms = roomsToMetres(roomNameList, ppm).map((n) => ({ ...n, x: n.x + dx, y: n.y + dy }));
+    const keepFloor = li, sc = Math.min(ppm, drawingScale(w, h));
+    try {
+      await loadProject({ app: 'plan3d', mode: 'drawing', name: planName, page: { w, h }, ppm: sc, calibrated: true, units: 'm',
+        levels: lvM, settings, roomNames: rooms, thickness: thickM, models: userModels }, projectPath);
+    } catch (e) { console.error(e); setBusy(''); return notify('Could not change the page size: ' + e.message); }
+    markSaved.current = false; // changed, not saved
+    setLevel(Math.min(keepFloor, lvM.length - 1));
+    notify(`The page is now ${w} × ${h} m.${sc !== ppm ? ' It is drawn at a smaller scale on screen so it stays quick; sizes in metres are unchanged.' : ''} Undo history starts again from here.`);
+  };
+
   /** Move or resize this floor's plan image together with everything drawn on it (and its room names). */
   const adjustFloor = (u) => {
     const r = transformFloor(doc, u);
@@ -980,6 +1008,7 @@ export default function App() {
               {drawing && (
                 <Section title="Drawing">
                   <div className="row"><span>Page</span><b>{page.w} × {page.h} m</b></div>
+                  <PageSizer page={page} onApply={resizePage} />
                   <label className="field"><span>Snap to grid</span>
                     <select value={snapM} onChange={(e) => setSnapM(parseFloat(e.target.value))}>
                       {SNAP_STEPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -1655,6 +1684,31 @@ function Slider({ label, value, min, max, step, onChange, fmt = (v) => v, auto, 
       </span>
       <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(parseFloat(e.target.value))} />
     </label>
+  );
+}
+
+/** Change the drawing page's size, and choose where the new (or removed) space goes. */
+function PageSizer({ page, onApply }) {
+  const [open, setOpen] = useState(false);
+  const [w, setW] = useState(page.w), [h, setH] = useState(page.h), [where, setWhere] = useState('around');
+  useEffect(() => { setW(page.w); setH(page.h); }, [page.w, page.h]);
+  if (!open) return <button className="wide" onClick={() => setOpen(true)} title="Make the page larger (or smaller) to draw more round the building">⤢ Change page size…</button>;
+  return (
+    <>
+      <NumField label="Page width (m)" value={w} step={1} min={4} onCommit={(v) => setW(Math.min(1000, Math.max(4, v)))} />
+      <NumField label="Page height (m)" value={h} step={1} min={4} onCommit={(v) => setH(Math.min(1000, Math.max(4, v)))} />
+      <label className="field"><span>New space goes</span>
+        <select value={where} onChange={(e) => setWhere(e.target.value)}>
+          <option value="around">Evenly round the drawing</option>
+          <option value="after">On the right and below</option>
+          <option value="before">On the left and above</option>
+        </select>
+      </label>
+      <div className="row gap">
+        <button className="primary" onClick={() => { onApply(w, h, where); setOpen(false); }} disabled={w === page.w && h === page.h}>Apply</button>
+        <button onClick={() => { setW(page.w); setH(page.h); setOpen(false); }}>Cancel</button>
+      </div>
+    </>
   );
 }
 

@@ -71,6 +71,7 @@ If detection misses walls on a faint scan, raise **Ink darkness**. If text or fu
 - Every wall shows its length. Turn this off with *Show wall lengths*.
 - Doors and windows are centred on the grid where you click.
 - Rooms, 3D, export and **Save** work as for a scan. A saved drawing stores the page size, not an image.
+- **⤢ Change page size…** (Drawing panel) makes the page larger or smaller afterwards. Choose where the new space goes: evenly round the drawing, on the right and below, or on the left and above. Everything on every floor keeps its place; a page too small for the drawing is refused. Very large pages are shown at a smaller scale on screen, sizes in metres stay exact. Undo starts again from the new size.
 
 ### Wall types and furniture
 
