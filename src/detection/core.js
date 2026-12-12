@@ -14,21 +14,36 @@ export const newId = (p = 'w') => `${p}${Date.now().toString(36)}${(_id++).toStr
 
 // ---------------------------------------------------------------- image basics
 
+/**
+ * Grey levels of an image (0 = black ink, 255 = paper). A plan with areas filled in colour (flats in yellow,
+ * rooms in pastels) is read by its brightest channel instead, so the fills come out light and only the dark
+ * lines on top of them stay dark; such a grey image is marked colourful (see detectPlan).
+ */
 export function rgbaToGray(rgba, w, h) {
   const g = new Uint8Array(w * h);
+  let filled = 0;
+  for (let i = 0, j = 0; i < g.length; i++, j += 4) {
+    const r = rgba[j], gr = rgba[j + 1], b = rgba[j + 2];
+    const hi = Math.max(r, gr, b);
+    if (hi - Math.min(r, gr, b) > 50 && hi > 120 && rgba[j + 3] > 200) filled++;
+  }
+  const colourful = filled > g.length * 0.05;
   for (let i = 0, j = 0; i < g.length; i++, j += 4) {
     const a = rgba[j + 3] / 255;
     // Transparent pixels count as white paper.
-    const v = 0.299 * rgba[j] + 0.587 * rgba[j + 1] + 0.114 * rgba[j + 2];
+    const v = colourful ? Math.max(rgba[j], rgba[j + 1], rgba[j + 2]) : 0.299 * rgba[j] + 0.587 * rgba[j + 1] + 0.114 * rgba[j + 2];
     g[i] = Math.round(v * a + 255 * (1 - a));
   }
+  if (colourful) g.colourful = true;
   return g;
 }
 
-export function otsu(gray) {
+/** The grey level that best splits the image into dark and light (Otsu), looking only at levels up to top. */
+export function otsu(gray, top = 255) {
   const hist = new Float64Array(256);
-  for (let i = 0; i < gray.length; i++) hist[gray[i]]++;
-  const total = gray.length;
+  for (let i = 0; i < gray.length; i++) if (gray[i] <= top) hist[gray[i]]++;
+  let total = 0;
+  for (let t = 0; t < 256; t++) total += hist[t];
   let sum = 0;
   for (let t = 0; t < 256; t++) sum += t * hist[t];
   let sumB = 0, wB = 0, best = 0, thr = 128;
@@ -473,7 +488,10 @@ export function computeRooms(walls, openings, w, h, { minArea = 400 } = {}) {
 // ---------------------------------------------------------------- top level
 
 export function detectPlan(gray, w, h, params = {}) {
-  const threshold = params.threshold ?? Math.min(200, otsu(gray));
+  // A plan with colour fills also has grey furniture, hatching and text at mid levels: of what is darker than
+  // the paper and the fills, only the darkest part (the walls) counts as ink.
+  const first = Math.min(200, otsu(gray));
+  const threshold = params.threshold ?? (gray.colourful ? otsu(gray, first) : first);
   const dark = binarize(gray, threshold);
   const { walls, estimate, minThickness } = extractWalls(dark, w, h, params);
   const openings = findOpenings(walls, dark, w, h, { unitThickness: estimate.dominant, ...params });

@@ -28,3 +28,29 @@ for (const [file, ppmTrue] of [['samples/sample-plan.png', 50], ['samples/sample
     assert.equal(rooms.rooms.length, 4, 'rooms');
   });
 }
+
+test('a plan with the rooms filled in colour and grey furniture on top: the same walls, doors, windows and rooms', () => {
+  const img = PNG.sync.read(fs.readFileSync(new URL('../samples/sample-plan.png', import.meta.url)));
+  const { width: w, height: h, data } = img;
+  const plain = detectPlan(rgbaToGray(data, w, h), w, h);
+  // Fill the paper inside the building with mustard and orange (as on a sales plan), and draw grey furniture lines.
+  const d = Uint8ClampedArray.from(data);
+  const xs = plain.walls.flatMap((s) => [s.x1, s.x2]), ys = plain.walls.flatMap((s) => [s.y1, s.y2]);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  for (let y = Math.ceil(y0); y < y1; y++) for (let x = Math.ceil(x0); x < x1; x++) {
+    const j = (y * w + x) * 4;
+    if (d[j] > 200 && d[j + 1] > 200 && d[j + 2] > 200) d.set(x < (x0 + x1) / 2 ? [205, 160, 55] : [240, 190, 120], j);
+  }
+  for (let k = 0; k < 6; k++) {
+    const y = Math.round(y0 + ((k + 1) * (y1 - y0)) / 7);
+    for (let x = Math.round(x0 + 30); x < x0 + 90; x++) d.set([120, 120, 120], (y * w + x) * 4);
+  }
+  const gray = rgbaToGray(d, w, h);
+  assert.equal(gray.colourful, true);
+  const r = detectPlan(gray, w, h);
+  const rooms = computeRooms(r.walls, r.openings, w, h, { minArea: r.pxPerMeter ** 2 });
+  assert.equal(r.openings.filter((o) => o.type === 'door').length, 5, 'doors');
+  assert.equal(r.openings.filter((o) => o.type === 'window').length, 5, 'windows');
+  assert.equal(rooms.rooms.length, 4, 'rooms');
+  assert.ok(Math.abs(r.walls.length - plain.walls.length) <= 2, `walls ${r.walls.length} vs ${plain.walls.length}`);
+});

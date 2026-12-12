@@ -62,6 +62,8 @@ Use `--mac` or `--linux` in the `dist` script to build for those platforms inste
 
 If detection misses walls on a faint scan, raise **Ink darkness**. If text or furniture gets picked up as walls, raise **Min. wall thickness**. Then click **Detect again**. This replaces your manual edits.
 
+Plans with rooms or flats filled in colour (sales plans, area plans) work too: Plan3D notices the colour and looks only for the dark lines on top of it, so the fills, grey furniture and text are not taken for walls. Thin inner walls only come through when the image is sharp enough for them to be thicker than the furniture lines. Use the original PDF or a large export rather than a screenshot, or draw the missing walls in.
+
 ### Drawing a plan from scratch
 
 **New drawing** (Ctrl+N) starts a page instead of a scan. Choose a **Blank page** and enter the size of the area in metres (default 20 × 15 m), or start from a template: **Studio apartment** (7 × 6 m) or **Two-bedroom house** (12 × 9 m). Templates come with walls, doors, windows, furniture and room names, and everything in them can be changed. The page has a 1 m grid and an exact scale, so there is nothing to detect or measure.
