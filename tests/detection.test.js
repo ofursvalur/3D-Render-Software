@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { PNG } from 'pngjs';
 import jpeg from 'jpeg-js';
-import { rgbaToGray, detectPlan, computeRooms } from '../src/detection/core.js';
+import { rgbaToGray, detectPlan, computeRooms, innerWindows } from '../src/detection/core.js';
 
 function load(file) {
   const buf = fs.readFileSync(new URL(`../${file}`, import.meta.url));
@@ -53,4 +53,15 @@ test('a plan with the rooms filled in colour and grey furniture on top: the same
   assert.equal(r.openings.filter((o) => o.type === 'window').length, 5, 'windows');
   assert.equal(rooms.rooms.length, 4, 'rooms');
   assert.ok(Math.abs(r.walls.length - plain.walls.length) <= 2, `walls ${r.walls.length} vs ${plain.walls.length}`);
+});
+
+test('a window between two inside spaces (the side of a lift shaft) is not a window; one in an outer wall is', () => {
+  const W = (x1, y1, x2, y2, t = 6) => ({ x1, y1, x2, y2, thickness: t });
+  // A 200 × 150 px building with a gap in its top wall, and a lift shaft inside with a gap in its left side.
+  const walls = [W(20, 20, 80, 20), W(120, 20, 220, 20), W(220, 20, 220, 170), W(220, 170, 20, 170), W(20, 170, 20, 20),
+    W(100, 80, 140, 80, 4), W(140, 80, 140, 130, 4), W(140, 130, 100, 130, 4), W(100, 80, 100, 95, 4), W(100, 115, 100, 130, 4)];
+  const outer = { type: 'window', x1: 80, y1: 20, x2: 120, y2: 20, thickness: 6 };
+  const shaft = { type: 'window', x1: 100, y1: 95, x2: 100, y2: 115, thickness: 4 };
+  const door = { type: 'door', x1: 20, y1: 100, x2: 20, y2: 100, thickness: 6 };
+  assert.deepEqual(innerWindows(walls, [outer, shaft, door], 260, 200), [shaft]);
 });

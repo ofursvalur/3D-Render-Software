@@ -485,6 +485,36 @@ export function computeRooms(walls, openings, w, h, { minArea = 400 } = {}) {
   return { labels, rooms };
 }
 
+/** The windows that have no outside on either side (walls and openings closed, outside = reachable from the edge). */
+export function innerWindows(walls, openings, w, h) {
+  const wins = openings.filter((o) => o.type === 'window');
+  if (!wins.length) return [];
+  const solid = new Uint8Array(w * h);
+  for (const s of walls) rasterSegment(solid, w, h, s, 0.6);
+  for (const o of openings) rasterSegment(solid, w, h, o, 0.6);
+  const out = new Uint8Array(w * h), stack = [];
+  const push = (i) => { if (!out[i] && !solid[i]) { out[i] = 1; stack.push(i); } };
+  for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+  for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+  while (stack.length) {
+    const i = stack.pop(), x = i % w;
+    if (x > 0) push(i - 1);
+    if (x < w - 1) push(i + 1);
+    if (i >= w) push(i - w);
+    if (i < w * (h - 1)) push(i + w);
+  }
+  return wins.filter((o) => {
+    const len = Math.hypot(o.x2 - o.x1, o.y2 - o.y1) || 1;
+    const nx = -(o.y2 - o.y1) / len, ny = (o.x2 - o.x1) / len;
+    for (const f of [0.25, 0.5, 0.75]) for (const side of [1, -1]) for (const d of [2, 4, 7]) {
+      const x = Math.round(o.x1 + (o.x2 - o.x1) * f + nx * side * (o.thickness / 2 + d));
+      const y = Math.round(o.y1 + (o.y2 - o.y1) * f + ny * side * (o.thickness / 2 + d));
+      if (x < 0 || y < 0 || x >= w || y >= h || out[y * w + x]) return false;
+    }
+    return true;
+  });
+}
+
 // ---------------------------------------------------------------- top level
 
 export function detectPlan(gray, w, h, params = {}) {
@@ -494,7 +524,11 @@ export function detectPlan(gray, w, h, params = {}) {
   const threshold = params.threshold ?? (gray.colourful ? otsu(gray, first) : first);
   const dark = binarize(gray, threshold);
   const { walls, estimate, minThickness } = extractWalls(dark, w, h, params);
-  const openings = findOpenings(walls, dark, w, h, { unitThickness: estimate.dominant, ...params });
+  const found = findOpenings(walls, dark, w, h, { unitThickness: estimate.dominant, ...params });
+  // A window looks out: one drawn between two inside spaces (the thin side of a lift shaft, a duct) is a wall.
+  const inner = new Set(innerWindows(walls, found, w, h));
+  const openings = found.filter((o) => !inner.has(o));
+  for (const o of inner) walls.push({ id: newId('w'), x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, thickness: o.thickness });
   // Default scale guess: the dominant (usually exterior) wall is ~0.3 m thick.
   const pxPerMeter = estimate.dominant / 0.3;
   return { walls, openings, threshold, minThickness, estimate, pxPerMeter };
