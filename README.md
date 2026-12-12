@@ -60,7 +60,7 @@ Use `--mac` or `--linux` in the `dist` script to build for those platforms inste
 
 **Gaps in walls.** A wall that stops just short of another wall leaves its room open, so the room gets no floor colour or area. These spots get a red ring in 2D, and the *Gaps in walls* panel counts them. **Close all gaps** extends the walls until they meet, or bridges the gap with a short wall when extending would not reach. Ctrl+Z undoes it. By default it looks for gaps up to 0.3 m; change *Largest gap to look for* to widen or narrow the search. Doorways are not counted as gaps, because doors and windows close their gap.
 
-If detection misses walls on a faint scan, raise **Ink darkness**. If text or furniture gets picked up as walls, raise **Min. wall thickness**. Then click **Detect again**. This replaces your manual edits.
+If detection misses walls on a faint scan, raise **Ink darkness**. If text or furniture gets picked up as walls, raise **Min. wall thickness**. A window found between two inside spaces (such as the thin side of a lift shaft) is turned into a wall, since windows look out. Then click **Detect again**. This replaces your manual edits.
 
 Plans with rooms or flats filled in colour (sales plans, area plans) work too: Plan3D notices the colour and looks only for the dark lines on top of it, so the fills, grey furniture and text are not taken for walls. Thin inner walls only come through when the image is sharp enough for them to be thicker than the furniture lines. Use the original PDF or a large export rather than a screenshot, or draw the missing walls in.
 
@@ -158,6 +158,7 @@ The plan and printed plan draw sliding doors as two offset panels, double doors 
 ### Balconies, galleries and columns
 
 - **Balcony / gallery** (Furniture): a 3 × 1.5 m floor slab outside the building. On an upper floor it sits level with the floor, with a 1 m railing on every open side: not along a wall, not where two balconies meet (place several side by side for a long access gallery), and not where outside stairs from the floor below arrive. On the ground floor it is a low terrace without a railing. On the top floor the roof reaches out over it.
+- **Lift** (Furniture): place it in the lift shaft and make it the size of the shaft's inside (1.6 × 1.8 m to start); the doors are on the side with the bar. It shows as a cross with the doors in the plan, and in 3D as a steel car with closed doors. Put one on every floor the lift stops at. In IFC it is an elevator (IfcTransportElement), floor to floor.
 - **Column / pier** (Furniture): 0.3 × 0.3 m, floor to floor, and up to the roof on the top floor. Put one on every floor for a column that runs the full height. Select it to choose its finish.
 - Both show in 2D (filled), on the printed plan, in 3D and in the IFC file.
 

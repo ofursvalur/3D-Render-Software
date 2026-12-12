@@ -129,6 +129,11 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
         else if (round) g.push(`<ellipse cx="0" cy="0" rx="${n(w / 2)}" ry="${n(d / 2)}"${it.type === 'tree' || it.type === 'conifer' || it.type === 'shrub' ? ' class="plant"' : it.type === 'lamp' ? ' class="solid"' : ''}/>`);
         else g.push(`<rect x="${n(-w / 2)}" y="${n(-d / 2)}" width="${n(w)}" height="${n(d)}"${it.type === 'column' ? ' class="solid"' : it.type === 'hedge' ? ` class="plant" rx="${n(Math.min(w, d) / 2)}"` : it.type === 'car' ? ` rx="${n(Math.min(w, d) * 0.22)}"` : ''}/>`);
         if (it.type === 'tree' || it.type === 'conifer') g.push(`<circle cx="0" cy="0" r="${n(Math.max(0.4, Math.min(w, d) * 0.04))}" class="solid"/>`);
+        if (it.type === 'lift') {
+          const dw = Math.min(w * 0.35, 500); // mm
+          g.push(`<line x1="${n(-w / 2)}" y1="${n(-d / 2)}" x2="${n(w / 2)}" y2="${n(d / 2)}"/><line x1="${n(w / 2)}" y1="${n(-d / 2)}" x2="${n(-w / 2)}" y2="${n(d / 2)}"/>`);
+          g.push(`<rect x="${n(-dw)}" y="${n(d / 2 - 80)}" width="${n(2 * dw)}" height="80" class="solid"/>`);
+        }
         if (it.type === 'car') g.push(`<rect x="${n(-w * 0.38)}" y="${n(-d * 0.22)}" width="${n(w * 0.76)}" height="${n(d * 0.42)}"/>`);
         if (def.site) { /* no name on outside items */ } else if (it.type === 'stairs') {
           // Flights, treads and landings, and the walking line with an arrow at the top.

@@ -32,6 +32,7 @@ export const ITEM_CLASS = {
   stairs:   { ifc: 'IfcStair', type: 'STRAIGHT_RUN_STAIR' },
   landing:  { ifc: 'IfcSlab', type: 'FLOOR' },   // balcony or gallery (upper floors), terrace (ground floor)
   column:   { ifc: 'IfcColumn', type: 'COLUMN' },
+  lift:     { ifc: 'IfcTransportElement', type: 'ELEVATOR' },
   // Outside. Cars and people are only for pictures and are left out of the model.
   tree:     { ifc: 'IfcGeographicElement', type: 'USERDEFINED' },
   conifer:  { ifc: 'IfcGeographicElement', type: 'USERDEFINED' },
@@ -144,6 +145,7 @@ export function buildModel(project) {
       let h = c.h, z0 = 0, name = FURNITURE[it.type]?.name || it.type;
       if (it.type === 'stairs') h = SH;
       if (it.type === 'column') h = top ? H : SH;
+      if (it.type === 'lift') h = SH; // floor to floor: the stretch of shaft at this stop
       // Trees: about 1.4 times as tall as the crown is wide (conifers 2.5 times), as in 3D.
       if (it.type === 'tree') h = Math.max(3, Math.min(it.w, it.d) * S * 1.4);
       if (it.type === 'conifer') h = Math.min(it.w, it.d) * S * 2.5;

@@ -22,6 +22,8 @@ export const FURNITURE = {
   stairs:   { name: 'Stairs',          icon: '🪜', w: 1.0, d: 3.0,  color: '#9c8468' },
   landing:  { name: 'Balcony / gallery', icon: '▤', w: 3.0, d: 1.5, color: '#55585e' },
   column:   { name: 'Column / pier',   icon: '▮', w: 0.3, d: 0.3,  color: '#3b3d42' },
+  // A lift: the inside of its shaft, doors at the front. Put one on every floor it stops at.
+  lift:     { name: 'Lift',            icon: '⇅', w: 1.6, d: 1.8,  color: '#9aa1a9' },
   // Outside: the site around the building. They show in 3D (and the GLB export); people and cars are left out of IFC.
   tree:     { name: 'Tree',            icon: '🌳', w: 5.0, d: 5.0,  color: '#4f7a3a', site: true },
   conifer:  { name: 'Conifer',         icon: '🌲', w: 3.0, d: 3.0,  color: '#2f5a3a', site: true },

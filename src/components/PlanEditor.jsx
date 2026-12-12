@@ -874,6 +874,11 @@ function drawItem(ctx, it, px, selected, hovered, ppm = 50) {
   } else if (t === 'column') {
     ctx.fillStyle = '#3b3d42';
     ctx.fillRect(x0, y0, w, d);
+  } else if (t === 'lift') {
+    // The usual lift symbol: a cross over the shaft, and the doors along the front.
+    line(x0, y0, x0 + w, y0 + d);
+    line(x0 + w, y0, x0, y0 + d);
+    ctx.rect(-Math.min(w * 0.35, 0.5 * ppm), y0 + d - 0.08 * ppm, 2 * Math.min(w * 0.35, 0.5 * ppm), 0.08 * ppm);
   } else if (t === 'counter' || t === 'wardrobe' || t === 'fridge') {
     line(x0, y0 + d * 0.85, x0 + w, y0 + d * 0.85);
   }

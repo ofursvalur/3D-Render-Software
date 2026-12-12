@@ -1032,6 +1032,18 @@ function buildItem(type, W, D, wallH, mat, { k = 0, H = wallH, topFloor = false,
       g.add(mesh);
       break;
     }
+    case 'lift': {
+      // The car (brushed steel) standing at this floor, with its closed doors at the front.
+      const steel = mat('#c9ced3', { roughness: 0.4, metalness: 0.15 });
+      const frame = mat('#6d7278', { roughness: 0.45, metalness: 0.15 });
+      const car = Math.min(2.3, wallH - 0.05);
+      add(W - 0.1, car, D - 0.1, 0, 0, 0, steel);
+      const dw = Math.min(1.0, W * 0.7), dh = Math.min(2.1, car - 0.05);
+      add(dw + 0.16, dh + 0.08, 0.04, 0, 0, front - 0.02, frame);                // frame
+      add(dw / 2 - 0.005, dh, 0.03, -dw / 4, 0, front + 0.005, steel);          // two leaves, a seam between
+      add(dw / 2 - 0.005, dh, 0.03, dw / 4, 0, front + 0.005, steel);
+      break;
+    }
     case 'stairs':
       g.add(buildStairs(W, D, wallH, stair || stairOptions({}, 1), mat));
       break;

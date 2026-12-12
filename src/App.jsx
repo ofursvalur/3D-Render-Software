@@ -1247,6 +1247,7 @@ export default function App() {
                 {selItem && (
                   <>
                     <div className="row"><b>{FURNITURE[selItem.type]?.icon} {selModel ? selModel.name : selItem.type === 'model' ? 'Missing 3D model' : FURNITURE[selItem.type]?.name || selItem.type}</b></div>
+                    {selItem.type === 'lift' && <p className="muted small">Make it the size of the inside of the shaft; the doors are on the side with the bar. Put a lift on every floor it stops at (copy it and paste it on the next floor).</p>}
                     {selItem.type === 'column' && <FacadePicker label="Finish" value={selItem.facade || 'boards-dark'} onPick={(id) => updateItem((x) => ({ ...x, facade: id || 'boards-dark' }))} />}
                     {FURNITURE[selItem.type]?.site && selItem.type !== 'spot' && <p className="muted small">{selItem.type === 'tree' || selItem.type === 'conifer' ? 'Width and depth set the crown; the tree is about 1.4 times (conifer 2.5 times) as tall as it is wide.' : 'Outside item: it shows in 3D and in renders.'}</p>}
                     {selItem.type === 'stairs' && (() => {

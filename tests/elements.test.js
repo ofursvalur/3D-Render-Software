@@ -200,3 +200,16 @@ test('a shed built onto the house: one building until its walls are marked, then
   const p2 = roofFaces(r2.rp).tiles[0], t2 = Math.max(...p2.map((p) => p[1]));
   assert.ok(p2.filter((p) => p[1] === t2).every((p) => p[0] > 7), 'high side against the house on the left too');
 });
+
+test('IFC: a lift on two floors is an elevator, floor to floor, in steel', () => {
+  const lift = (id) => ({ id, type: 'lift', x: 200, y: 150, w: 32, d: 36, rot: 0 });
+  const levels = [{ id: 'a', name: 'Ground floor', walls: box(), openings: [], items: [lift('l0')] }, { id: 'b', name: 'Floor 1', walls: box('1'), openings: [], items: [lift('l1')] }];
+  const rooms = levels.map((l) => { const r = computeRooms(l.walls, [], W, H, { minArea: 100 }); roomOutlines(r.labels, r.rooms, W, H, l.walls); return r; });
+  const settings = { wallHeight: 2.6, doorHeight: 2.1, sillHeight: 0.9, windowTop: 2.1, roof: 'flat', roofPitch: 10, roofOverhang: 0.4 };
+  const m = buildModel({ name: 'Lift house', levels, rooms, settings, ppm: PPM, width: W, height: H });
+  const text = writeIfc(m);
+  assert.equal((text.match(/=IFCTRANSPORTELEMENT\(/g) || []).length, 2);
+  assert.match(text, /IFCTRANSPORTELEMENT\([^\n]*'Lift'[^\n]*\.ELEVATOR\.\)/);
+  assert.match(text, /IFCMATERIAL\('Steel'/);
+  assert.equal(m.storeys[0].items.find((it) => it.kind === 'lift').h, 2.85, 'floor to floor');
+});
