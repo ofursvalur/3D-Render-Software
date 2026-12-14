@@ -875,6 +875,29 @@ export default function App() {
     const ids = new Set(buildingWalls.map((w) => w.id));
     commit(doc.walls.map((w) => { if (!ids.has(w.id)) return w; const { roof: _old, ...rest } = w; void _old; return roof ? { ...rest, roof } : rest; }), doc.openings);
   };
+  // Stairs, a lift, columns…: the selected items copied to the same place on every other floor.
+  const repeatable = selection.filter((s) => s.kind === 'item').map((s) => doc.items.find((x) => x.id === s.id))
+    .filter((it) => it && !FURNITURE[it.type]?.site && !FURNITURE[it.type]?.note);
+  const repeatOnFloors = () => {
+    let added = 0;
+    const floors = new Set();
+    const next = levels.map((l, i) => {
+      if (i === li) return l;
+      const extra = [];
+      for (const it of repeatable) {
+        // Stairs rise one storey: none on the top floor, where they would run into the roof.
+        if (it.type === 'stairs' && i === levels.length - 1) continue;
+        if ((l.items || []).some((x) => x.type === it.type && Math.hypot(x.x - it.x, x.y - it.y) < 0.2 * ppm)) continue;
+        extra.push({ ...it, id: newId('f') });
+      }
+      if (!extra.length) return l;
+      added += extra.length; floors.add(i);
+      return { ...l, items: [...(l.items || []), ...extra] };
+    });
+    if (!added) { notify('Every floor already has it in that place.'); return; }
+    setLevels(next);
+    notify(`Added to ${floors.size} floor${floors.size > 1 ? 's' : ''}. Ctrl+Z undoes it.`);
+  };
   // A shed or garage built onto the house: its walls marked as a building of their own (its own roof).
   const selOwnIds = new Set(selWalls.map((w) => w.building).filter(Boolean));
   const setOwnBuilding = (on) => {
@@ -1236,6 +1259,12 @@ export default function App() {
                         onCommit={(v) => setBuildingRoof({ ...buildingRoof, overhang: Math.max(0, Math.min(1.2, v)) })} />
                     </>)}
                     <p className="muted small">Each separate building (a house, a shed beside it) gets its own roof. Colour and edge are the same for all (3D model panel).</p>
+                  </>
+                )}
+                {levels.length > 1 && repeatable.length > 0 && (
+                  <>
+                    <button className="wide" onClick={repeatOnFloors}>Repeat on every floor</button>
+                    <p className="muted small">Puts {repeatable.length > 1 ? 'these' : 'this'} in the same place on all the other floors (for a stair core or a lift shaft). Stairs go on every floor but the top one, since each flight rises to the floor above. Floors that already have it there are left as they are.</p>
                   </>
                 )}
                 {selWalls.length > 0 && (selOwnIds.size > 0
