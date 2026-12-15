@@ -1,6 +1,7 @@
 // Loading plans (images / PDF) and saving files, in Electron or a plain browser.
 import * as pdfjs from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { shapesFromOps, wallImage } from './pdfplan.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -68,6 +69,64 @@ export async function planToCanvas(name, bytes) {
   const blob = new Blob([bytes]);
   const bmp = await createImageBitmap(blob);
   return imageToCanvas(bmp, bmp.width, bmp.height);
+}
+
+export const isPdfBytes = (name, bytes) => /\.pdf$/i.test(name) || (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46);
+export const openPdf = (bytes) => pdfjs.getDocument({ data: bytes.slice() }).promise;
+
+/** A page of a PDF drawn to a canvas whose longer side is maxSide px; scale = px per page point. */
+export async function pdfPageCanvas(doc, n, maxSide) {
+  const page = await doc.getPage(n);
+  const vp1 = page.getViewport({ scale: 1 });
+  const scale = maxSide / Math.max(vp1.width, vp1.height);
+  const vp = page.getViewport({ scale });
+  const c = document.createElement('canvas');
+  c.width = Math.round(vp.width);
+  c.height = Math.round(vp.height);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp, canvas: c }).promise;
+  return { canvas: c, scale, width: vp1.width, height: vp1.height };
+}
+
+/**
+ * The plan on page n of a PDF, in region [x0, y0, x1, y1] (page points; null = the whole page), as a canvas.
+ * A plan drawn in CAD (walls as dark shapes) also gets canvas.detect: a clean drawing of just its walls, the
+ * same size, for detection to read instead of the picture ({ rgba, width, height, hints }).
+ */
+export async function pdfPlan(doc, n, region = null) {
+  const page = await doc.getPage(n);
+  const vp1 = page.getViewport({ scale: 1 });
+  const full = [0, 0, vp1.width, vp1.height];
+  const R = region || full;
+  const ol = await page.getOperatorList();
+  const img = wallImage(shapesFromOps(ol.fnArray, ol.argsArray, pdfjs.OPS, vp1.transform), R, { page: full, pxPerWall: 10 });
+  // Without walls drawn as shapes (a scan saved as PDF): the picture of the region, as before.
+  const scale = img ? img.scale : MAX_SIDE / Math.max(R[2] - R[0], R[3] - R[1]);
+  const vp = page.getViewport({ scale, offsetX: -R[0] * scale, offsetY: -R[1] * scale });
+  const c = document.createElement('canvas');
+  c.width = img ? img.width : Math.round((R[2] - R[0]) * scale);
+  c.height = img ? img.height : Math.round((R[3] - R[1]) * scale);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp, canvas: c }).promise;
+  if (img) {
+    const rgba = new Uint8ClampedArray(img.width * img.height * 4);
+    for (let i = 0; i < img.gray.length; i++) { const v = img.gray[i]; rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = v; rgba[i * 4 + 3] = 255; }
+    // A door is at most about ten walls wide; wider gaps between walls are open plan.
+    // The dark fill of a CAD plan is usually the wall's core (concrete, blocks): about 0.2 m.
+    c.detect = { rgba, width: img.width, height: img.height, hints: { maxDoor: 10 * img.t * img.scale, wallMetres: 0.2 } };
+  }
+  return c;
+}
+
+/** The pixels detection should read for a plan canvas: its clean wall drawing if it has one. */
+export function detectPixels(canvas) {
+  if (canvas.detect) return { rgba: new Uint8ClampedArray(canvas.detect.rgba), width: canvas.detect.width, height: canvas.detect.height, hints: canvas.detect.hints };
+  const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  return { rgba: new Uint8ClampedArray(data), width: canvas.width, height: canvas.height, hints: null };
 }
 
 export function imageToCanvas(img, w, h, { upscale = true } = {}) {

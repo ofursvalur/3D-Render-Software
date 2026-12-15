@@ -62,6 +62,8 @@ Use `--mac` or `--linux` in the `dist` script to build for those platforms inste
 
 If detection misses walls on a faint scan, raise **Ink darkness**. If text or furniture gets picked up as walls, raise **Min. wall thickness**. A window found between two inside spaces (such as the thin side of a lift shaft) is turned into a wall, since windows look out. Then click **Detect again**. This replaces your manual edits.
 
+**PDF plans from a CAD program** (Revit, ArchiCAD, AutoCAD) are read from their own lines, not from a picture of the page. When the PDF has several pages, Plan3D shows them and you click the one with the plan. Then drag a box round the plan you want, since a sheet often holds several floors side by side, or click *Whole page*. Plan3D draws just the walls from the drawing: solid walls (dark filled shapes) and light walls (two parallel lines close together, filled in between). Room colours, grey furniture, hatching and lettering are left out, and the original drawing shows underneath as usual. The scale is guessed from the solid walls being 0.2 m thick, which is usually close; check it with *Set scale* on a dimension line. Then use *Close all gaps* if walls stop just short of one another. A PDF that is only a scan is read as a picture, as before.
+
 Plans with rooms or flats filled in colour (sales plans, area plans) work too: Plan3D notices the colour and looks only for the dark lines on top of it, so the fills, grey furniture and text are not taken for walls. Thin inner walls only come through when the image is sharp enough for them to be thicker than the furniture lines. Use the original PDF or a large export rather than a screenshot, or draw the missing walls in.
 
 ### Drawing a plan from scratch

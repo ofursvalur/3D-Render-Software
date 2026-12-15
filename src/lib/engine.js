@@ -23,7 +23,8 @@ function call(msg, transfer = []) {
   });
 }
 
-export const setImage = (rgba, width, height) => call({ type: 'image', rgba: rgba.buffer, width, height }, [rgba.buffer]);
+// hints: detection settings that come with the image (a PDF plan's widest door), used unless set by hand.
+export const setImage = (rgba, width, height, hints = null) => call({ type: 'image', rgba: rgba.buffer, width, height, hints }, [rgba.buffer]);
 export const detect = (params) => call({ type: 'detect', params });
 export const rooms = (walls, openings, width, height, minArea) =>
   call({ type: 'rooms', walls, openings, width, height, minArea }).then((r) => ({ rooms: r.rooms, labels: new Int32Array(r.labels) }));

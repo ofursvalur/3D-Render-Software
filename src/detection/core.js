@@ -387,12 +387,12 @@ export function findOpenings(walls, dark, w, h, params = {}) {
     if (!dup) uniq.push(f);
   }
 
-  return uniq.map((f) => {
-    const type = classifyOpening(f, dark, w, h);
-    return f.horiz
+  // Doors wider than maxDoor (when given) are open stretches between walls, not doors.
+  return uniq.map((f) => ({ f, type: classifyOpening(f, dark, w, h) }))
+    .filter(({ f, type }) => !(type === 'door' && params.maxDoor && f.to - f.from > params.maxDoor))
+    .map(({ f, type }) => (f.horiz
       ? { id: newId('o'), type, x1: round1(f.from), y1: round1(f.c), x2: round1(f.to), y2: round1(f.c), thickness: round1(f.t) }
-      : { id: newId('o'), type, x1: round1(f.c), y1: round1(f.from), x2: round1(f.c), y2: round1(f.to), thickness: round1(f.t) };
-  });
+      : { id: newId('o'), type, x1: round1(f.c), y1: round1(f.from), x2: round1(f.c), y2: round1(f.to), thickness: round1(f.t) }));
 }
 
 function lengthWeightedMedian(walls) {
@@ -529,7 +529,7 @@ export function detectPlan(gray, w, h, params = {}) {
   const inner = new Set(innerWindows(walls, found, w, h));
   const openings = found.filter((o) => !inner.has(o));
   for (const o of inner) walls.push({ id: newId('w'), x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, thickness: o.thickness });
-  // Default scale guess: the dominant (usually exterior) wall is ~0.3 m thick.
-  const pxPerMeter = estimate.dominant / 0.3;
+  // Default scale guess: the dominant (usually exterior) wall is ~0.3 m thick (or params.wallMetres).
+  const pxPerMeter = estimate.dominant / (params.wallMetres || 0.3);
   return { walls, openings, threshold, minThickness, estimate, pxPerMeter };
 }

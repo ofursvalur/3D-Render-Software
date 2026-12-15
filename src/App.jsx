@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import PlanEditor from './components/PlanEditor.jsx';
 import Viewer3DView from './components/Viewer3DView.jsx';
 import * as engine from './lib/engine.js';
-import { pickPlanFile, pickProjectFile, pickIfcFile, planToCanvas, imageToCanvas, loadImageUrl, saveFile, savePdf, isElectron, writeProject, canQuickSave } from './lib/files.js';
+import { pickPlanFile, pickProjectFile, pickIfcFile, planToCanvas, imageToCanvas, loadImageUrl, saveFile, savePdf, isElectron, writeProject, canQuickSave, isPdfBytes, openPdf, pdfPlan, pdfPageCanvas, detectPixels } from './lib/files.js';
 import { buildSheets, PAPERS, SCALES } from './lib/printplan.js';
 import { buildSchedules, scheduleHtml, scheduleXlsx } from './lib/schedule.js';
 import { newId } from './detection/core.js';
@@ -184,9 +184,8 @@ export default function App() {
     setPlanName(name);
     setFitKey((k) => k + 1);
     setRoomNameList([]);
-    const ctx = canvas.getContext('2d');
-    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    await engine.setImage(new Uint8ClampedArray(data), canvas.width, canvas.height);
+    const px = detectPixels(canvas);
+    await engine.setImage(px.rgba, px.width, px.height, px.hints);
     if (detectNow) {
       setCalibrated(false);
       setParams({ threshold: null, minThickness: null });
@@ -194,19 +193,33 @@ export default function App() {
     }
   }, [runDetect]);
 
+  // A PDF: choose the page, and the plan on it when the sheet has several; then read its walls from its lines.
+  const [pdfPick, setPdfPick] = useState(null); // { doc, name, resolve }
+  const readPlan = useCallback(async (f) => {
+    if (!isPdfBytes(f.name, f.bytes)) { setBusy('Reading plan…'); return planToCanvas(f.name, f.bytes); }
+    setBusy('Reading PDF…');
+    const doc = await openPdf(f.bytes);
+    setBusy('');
+    const choice = await new Promise((resolve) => setPdfPick({ doc, name: f.name, resolve }));
+    setPdfPick(null);
+    if (!choice) return null;
+    setBusy('Reading the walls from the drawing…');
+    return pdfPlan(doc, choice.page, choice.region);
+  }, []);
+
   const openPlan = useCallback(async (file) => {
     try {
       const f = file || (await pickPlanFile());
       if (!f) return;
-      setBusy('Reading plan…');
-      const canvas = await planToCanvas(f.name, f.bytes);
+      const canvas = await readPlan(f);
+      if (!canvas) return;
       await loadCanvas(canvas, f.name);
     } catch (e) {
       console.error(e);
       notify('Could not open that file: ' + e.message);
       setBusy('');
     }
-  }, [loadCanvas, notify]);
+  }, [loadCanvas, notify, readPlan]);
 
   const openSample = useCallback(async () => {
     setBusy('Loading sample…');
@@ -356,15 +369,17 @@ export default function App() {
     const at = li;
     setBusy(`Detecting walls on the plan for ${doc.name}…`);
     try {
-      const canvas = await planToCanvas(f.name, f.bytes);
-      const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-      await engine.setImage(new Uint8ClampedArray(data), canvas.width, canvas.height);
+      const canvas = await readPlan(f);
+      if (!canvas) { setBusy(''); return; }
+      setBusy(`Detecting walls on the plan for ${doc.name}…`);
+      const px = detectPixels(canvas);
+      await engine.setImage(px.rgba, px.width, px.height, px.hints);
       let r;
       try { r = await engine.detect({}); } finally {
         // Detection works on one image at a time: give it the main plan back.
         if (!drawing) {
-          const d0 = plan.getContext('2d').getImageData(0, 0, plan.width, plan.height).data;
-          await engine.setImage(new Uint8ClampedArray(d0), plan.width, plan.height);
+          const p0 = detectPixels(plan);
+          await engine.setImage(p0.rgba, p0.width, p0.height, p0.hints);
         }
       }
       const ref = levels[at - 1] || (at === 0 ? null : levels[0]);
@@ -1633,6 +1648,7 @@ export default function App() {
             notify(`Scale set: 1 m = ${(measure.px / m).toFixed(1)} px`);
           }} />
       )}
+      {pdfPick && <PdfPicker doc={pdfPick.doc} name={pdfPick.name} onDone={pdfPick.resolve} />}
       {askNewDrawing && (
         <NewDrawingModal
           userTemplates={userTemplates} onDeleteTemplate={deleteTemplate}
@@ -1767,6 +1783,85 @@ function Slider({ label, value, min, max, step, onChange, fmt = (v) => v, auto, 
 }
 
 /** Change the drawing page's size, and choose where the new (or removed) space goes. */
+/**
+ * Choosing what to read from a PDF: its page (when it has several), then, on a sheet with several plans,
+ * a box around the one wanted. onDone({ page, region }) with region in page points (null: the whole page),
+ * or onDone(null) to cancel.
+ */
+function PdfPicker({ doc, name, onDone }) {
+  const n = doc.numPages;
+  const [page, setPage] = useState(n === 1 ? 1 : null);
+  const [thumbs, setThumbs] = useState([]);
+  const [view, setView] = useState(null); // { url, scale, cw, ch }: the chosen page, drawn
+  const [box, setBox] = useState(null);   // [x0, y0, x1, y1] in the drawn page's pixels
+  const drag = useRef(null);
+  const imgRef = useRef(null);
+  useEffect(() => {
+    if (n === 1) return undefined;
+    let live = true;
+    (async () => {
+      const list = [];
+      for (let i = 1; i <= Math.min(n, 40) && live; i++) {
+        const r = await pdfPageCanvas(doc, i, 260);
+        list.push({ i, url: r.canvas.toDataURL() });
+        if (live) setThumbs([...list]);
+      }
+    })();
+    return () => { live = false; };
+  }, [doc, n]);
+  useEffect(() => {
+    if (!page) return undefined;
+    let live = true;
+    setView(null); setBox(null);
+    pdfPageCanvas(doc, page, 1800).then((r) => { if (live) setView({ url: r.canvas.toDataURL(), scale: r.scale, cw: r.canvas.width, ch: r.canvas.height }); });
+    return () => { live = false; };
+  }, [doc, page]);
+  const at = (e) => {
+    const r = imgRef.current.getBoundingClientRect();
+    return [Math.max(0, Math.min(view.cw, ((e.clientX - r.left) / r.width) * view.cw)), Math.max(0, Math.min(view.ch, ((e.clientY - r.top) / r.height) * view.ch))];
+  };
+  const down = (e) => { e.preventDefault(); const p = at(e); drag.current = p; setBox([...p, ...p]); };
+  const move = (e) => { if (drag.current) { const p = at(e); setBox([drag.current[0], drag.current[1], p[0], p[1]]); } };
+  const up = () => { drag.current = null; setBox((b) => (b && Math.abs(b[2] - b[0]) > 20 && Math.abs(b[3] - b[1]) > 20 ? b : null)); };
+  const done = (useBox) => {
+    const b = useBox && box ? [Math.min(box[0], box[2]), Math.min(box[1], box[3]), Math.max(box[0], box[2]), Math.max(box[1], box[3])].map((v) => v / view.scale) : null;
+    onDone({ page, region: b });
+  };
+  const pct = (v, of) => `${(v / of) * 100}%`;
+  return (
+    <div className="modal-bg" onMouseDown={() => onDone(null)}>
+      <div className="modal pdf-modal" onMouseDown={(e) => e.stopPropagation()} onMouseMove={move} onMouseUp={up}>
+        {!page ? (<>
+          <h2>Which page has the plan?</h2>
+          <p>{name} has {n} pages. Click the one with the floor plan.</p>
+          <div className="pdf-pages">
+            {thumbs.map((t) => <button key={t.i} className="pdf-page" onClick={() => setPage(t.i)}><img src={t.url} alt={`Page ${t.i}`} /><span>Page {t.i}</span></button>)}
+            {thumbs.length < Math.min(n, 40) && <p className="muted small">Drawing the pages…</p>}
+          </div>
+          <div className="modal-actions"><button onClick={() => onDone(null)}>Cancel</button></div>
+        </>) : (<>
+          <h2>Which plan on page {page}?</h2>
+          <p>Drag a box round the plan you want, with a little space round it. A sheet often has several floors side by side; take one at a time (open the PDF again for the next, or use <i>Plan for Floor 1 from a file</i>). Walls are read from the drawing's own lines when it was made in a CAD program.</p>
+          <div className="pdf-sheet">
+            {view ? (
+              <div className="pdf-sheet-inner" onMouseDown={down}>
+                <img ref={imgRef} src={view.url} alt={`Page ${page}`} draggable={false} />
+                {box && <div className="pdf-box" style={{ left: pct(Math.min(box[0], box[2]), view.cw), top: pct(Math.min(box[1], box[3]), view.ch), width: pct(Math.abs(box[2] - box[0]), view.cw), height: pct(Math.abs(box[3] - box[1]), view.ch) }} />}
+              </div>
+            ) : <p className="muted small">Drawing page {page}…</p>}
+          </div>
+          <div className="modal-actions">
+            {n > 1 && <button onClick={() => setPage(null)}>← Other page</button>}
+            <button onClick={() => onDone(null)}>Cancel</button>
+            <button onClick={() => done(false)} disabled={!view}>Whole page</button>
+            <button className="primary" onClick={() => done(true)} disabled={!box}>Use the plan in the box</button>
+          </div>
+        </>)}
+      </div>
+    </div>
+  );
+}
+
 function PageSizer({ page, onApply }) {
   const [open, setOpen] = useState(false);
   const [w, setW] = useState(page.w), [h, setH] = useState(page.h), [where, setWhere] = useState('around');

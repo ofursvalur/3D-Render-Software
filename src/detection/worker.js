@@ -1,7 +1,7 @@
 import { rgbaToGray, detectPlan, computeRooms } from './core.js';
 import { roomOutlines } from '../lib/outline.js';
 
-let gray = null, W = 0, H = 0;
+let gray = null, W = 0, H = 0, hints = null;
 
 self.onmessage = (e) => {
   const { type, reqId } = e.data;
@@ -9,10 +9,10 @@ self.onmessage = (e) => {
     if (type === 'image') {
       const { rgba, width, height } = e.data;
       gray = rgbaToGray(new Uint8ClampedArray(rgba), width, height);
-      W = width; H = height;
+      W = width; H = height; hints = e.data.hints || null;
       self.postMessage({ type, reqId, ok: true });
     } else if (type === 'detect') {
-      const r = detectPlan(gray, W, H, e.data.params || {});
+      const r = detectPlan(gray, W, H, { ...(hints || {}), ...(e.data.params || {}) });
       self.postMessage({ type, reqId, ok: true, result: { walls: r.walls, openings: r.openings, threshold: r.threshold, minThickness: r.minThickness, estimate: r.estimate, pxPerMeter: r.pxPerMeter } });
     } else if (type === 'rooms') {
       const { walls, openings, width, height, minArea } = e.data;
