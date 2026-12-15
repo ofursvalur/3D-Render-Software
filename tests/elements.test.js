@@ -213,3 +213,17 @@ test('IFC: a lift on two floors is an elevator, floor to floor, in steel', () =>
   assert.match(text, /IFCMATERIAL\('Steel'/);
   assert.equal(m.storeys[0].items.find((it) => it.kind === 'lift').h, 2.85, 'floor to floor');
 });
+
+test('parking: one space per 2.5 m, or as many as set; in IFC an asphalt slab named with its spaces', async () => {
+  const { parkingSpaces } = await import('../src/lib/furniture.js');
+  assert.equal(parkingSpaces({}, 12.5), 5);
+  assert.equal(parkingSpaces({}, 1), 1);
+  assert.equal(parkingSpaces({ spaces: 4 }, 12.5), 4, 'wider spaces');
+  const park = { id: 'p1', type: 'parking', x: 200, y: 280, w: 12.5 * PPM, d: 5 * PPM, rot: 0 };
+  const levels = [{ id: 'a', name: 'Ground floor', walls: box(), openings: [], items: [park] }];
+  const rooms = levels.map((l) => { const r = computeRooms(l.walls, [], W, H, { minArea: 100 }); roomOutlines(r.labels, r.rooms, W, H, l.walls); return r; });
+  const m = buildModel({ name: 'Parking', levels, rooms, settings: { wallHeight: 2.6, doorHeight: 2.1, sillHeight: 0.9, windowTop: 2.1, roof: 'none' }, ppm: PPM, width: W, height: H });
+  const text = writeIfc(m);
+  assert.match(text, /IFCSLAB\([^\n]*'Parking, 5 spaces'/);
+  assert.match(text, /IFCMATERIAL\('Asphalt'/);
+});

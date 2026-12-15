@@ -128,7 +128,7 @@ export function drape(obj, heightAt, lift = 0.03) {
 }
 
 /** Items that lie on the slope (a car on a sloping drive) rather than standing upright (trees, people, lamps). */
-const TILTS = new Set(['car', 'bench', 'paving']);
+const TILTS = new Set(['car', 'bench', 'paving', 'parking']);
 
 /**
  * Put an outside item (group g, already at its x, z and turned) on the ground. w, d: its footprint in metres.

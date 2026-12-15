@@ -979,6 +979,16 @@ function drawSiteItem(ctx, it, px, selected, hovered, ppm) {
     ctx.strokeStyle = 'rgba(90,90,90,0.35)'; ctx.lineWidth = px; ctx.stroke();
     ctx.beginPath(); ctx.rect(x0, y0, w, d);
     ctx.strokeStyle = selected ? '#e0a800' : '#5b6170'; ctx.lineWidth = (selected ? 2.5 : 1.2) * px; ctx.stroke();
+  } else if (t === 'parking') {
+    // Asphalt, a line between the spaces and along the back, open at the front.
+    ctx.fillStyle = hl ? '#8d8a80' : '#6f7276';
+    ctx.fillRect(x0, y0, w, d);
+    const n = Math.max(1, it.spaces || Math.round(w / ppm / 2.5));
+    ctx.beginPath();
+    for (let i = 0; i <= n; i++) { const x = x0 + (i * w) / n; ctx.moveTo(x, y0); ctx.lineTo(x, y0 + d - 0.3 * ppm); }
+    ctx.moveTo(x0, y0); ctx.lineTo(x0 + w, y0);
+    ctx.strokeStyle = '#f4f2ec'; ctx.lineWidth = Math.max(px, 0.1 * ppm); ctx.stroke();
+    if (selected) { ctx.beginPath(); ctx.rect(x0, y0, w, d); ctx.strokeStyle = '#e0a800'; ctx.lineWidth = 2.5 * px; ctx.stroke(); }
   } else if (t === 'car') {
     // Body with rounded corners; windscreen towards the front (+y), rear window at the back.
     ctx.fillStyle = hl ? '#fff3d6' : '#f2f3f5';

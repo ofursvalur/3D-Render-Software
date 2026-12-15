@@ -305,7 +305,7 @@ export function writeIfc(model, opts = {}) {
       (it.site ? siteContained : contained).push(e);
       if (it.finish) material(it.finish, e);
       if (it.ifc === 'IfcTransportElement') material('Steel', e);
-      if (it.ifc === 'IfcSlab') material(it.kind === 'path' ? { paving: 'Concrete paving', gravel: 'Gravel', asphalt: 'Asphalt' }[it.surface] || 'Concrete paving' : it.kind === 'paving' ? 'Concrete paving' : 'Concrete', e);
+      if (it.ifc === 'IfcSlab') material(it.kind === 'path' ? { paving: 'Concrete paving', gravel: 'Gravel', asphalt: 'Asphalt' }[it.surface] || 'Concrete paving' : it.kind === 'paving' ? 'Concrete paving' : it.kind === 'parking' ? 'Asphalt' : 'Concrete', e);
     }
 
     // Railings: a 1 m high panel along each run.

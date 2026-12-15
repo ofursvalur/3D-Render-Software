@@ -227,7 +227,7 @@ function drawGravel(n) {
   return c;
 }
 
-export function buildSiteItem(type, W, D, mat, seed = 0.5) {
+export function buildSiteItem(type, W, D, mat, seed = 0.5, { spaces } = {}) {
   const g = new THREE.Group();
   const r = rng(seed);
   for (let i = 0; i < 3; i++) r(); // decorrelate nearby seeds
@@ -297,6 +297,16 @@ export function buildSiteItem(type, W, D, mat, seed = 0.5) {
       for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) * W) / 2, (uv.getY(i) * D) / 2);
       const o = mesh(geo, S.paving, 0, 0.015, 0);
       o.castShadow = false;
+      break;
+    }
+    case 'parking': {
+      // Asphalt, a white line between the spaces and along the back; the front is open to drive in.
+      const n = Math.max(1, spaces || Math.round(W / 2.5)), LW = 0.1;
+      const o = mesh(new THREE.BoxGeometry(W, 0.03, D), S.asphalt, 0, 0.015, 0);
+      o.castShadow = false;
+      const line = (w, d, x, z) => { const l = mesh(new THREE.BoxGeometry(w, 0.004, d), S.roadLine, x, 0.032, z); l.castShadow = false; };
+      for (let i = 0; i <= n; i++) line(LW, D - 0.3, -W / 2 + (i * W) / n + (i === 0 ? LW / 2 : i === n ? -LW / 2 : 0), -0.15);
+      line(W, LW, 0, -D / 2 + LW / 2);
       break;
     }
     case 'car': car(g, W, D, r, mat, pick); break;

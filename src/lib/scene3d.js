@@ -697,7 +697,7 @@ export class Viewer3D {
           : it.type === 'path' ? buildPath((it.pts || []).map(([x, y]) => [x * S, y * S]), (it.pw || 0) * S, it.surface) : null;
         const g = own
           || (FURNITURE[it.type]?.site
-            ? buildSiteItem(it.type, it.w * S, it.d * S, mat, itemSeed(it.id))
+            ? buildSiteItem(it.type, it.w * S, it.d * S, mat, itemSeed(it.id), { spaces: it.spaces })
             : buildItem(it.type, it.w * S, it.d * S, storey, mat, { k, H, topFloor, finish, stair: it.type === 'stairs' ? stairOptions(it, 1) : null }));
         g.name = `${it.type === 'model' ? modelName(it) : FURNITURE[it.type]?.name || it.type} ${it.id}`;
         g.position.set(toX(it.x), 0, toZ(it.y));

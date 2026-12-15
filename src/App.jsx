@@ -8,7 +8,7 @@ import { buildSchedules, scheduleHtml, scheduleXlsx } from './lib/schedule.js';
 import { newId } from './detection/core.js';
 import { arcWall, roomColor, fmtArea, len, drawingScale, resizeWall, openingSpan, placeOpening, sideName, classifyWalls, findGaps, closeGaps } from './lib/geometry.js';
 import { newLevel, levelName, floorAbove, levelWallHeight, levelElevations } from './lib/levels.js';
-import { FURNITURE, FURNITURE_TYPES, rotateItem } from './lib/furniture.js';
+import { FURNITURE, FURNITURE_TYPES, rotateItem, parkingSpaces } from './lib/furniture.js';
 import { TEMPLATES, WALL_DEFAULTS, templatePage, buildTemplate } from './lib/templates.js';
 import { selKey, selSet, selectAll, moveParts, rotateParts, copyParts, pasteParts, deleteParts } from './lib/selection.js';
 import { roomParts } from './lib/roomtools.js';
@@ -1279,6 +1279,14 @@ export default function App() {
                     {selItem.type === 'lift' && <p className="muted small">Make it the size of the inside of the shaft; the doors are on the side with the bar. Put a lift on every floor it stops at (copy it and paste it on the next floor).</p>}
                     {selItem.type === 'column' && <FacadePicker label="Finish" value={selItem.facade || 'boards-dark'} onPick={(id) => updateItem((x) => ({ ...x, facade: id || 'boards-dark' }))} />}
                     {FURNITURE[selItem.type]?.site && selItem.type !== 'spot' && <p className="muted small">{selItem.type === 'tree' || selItem.type === 'conifer' ? 'Width and depth set the crown; the tree is about 1.4 times (conifer 2.5 times) as tall as it is wide.' : 'Outside item: it shows in 3D and in renders.'}</p>}
+                    {selItem.type === 'parking' && (() => {
+                      const n = parkingSpaces(selItem, selItem.w / ppm), each = selItem.w / ppm / n;
+                      return (<>
+                        <NumField label="Spaces" value={n} step={1} min={1} onCommit={(v) => { const k = Math.max(1, Math.min(60, Math.round(v))); updateItem((x) => ({ ...x, spaces: k, w: k * each * ppm })); }} />
+                        <NumField label="Width of a space (m)" value={+each.toFixed(2)} step={0.1} min={2} onCommit={(v) => { const e = Math.max(2, Math.min(5, v)); updateItem((x) => ({ ...x, spaces: n, w: n * e * ppm })); }} />
+                        <p className="muted small">Spaces are 2.5 × 5 m to start; make one 3.6 m wide or more for wheelchair users (a row of its own). The front is open, for driving in: turn the row so it faces the street or the aisle. For a car park, put two rows facing each other with a Street (6 m) between them.</p>
+                      </>);
+                    })()}
                     {selItem.type === 'stairs' && (() => {
                       const o = stairOptions(selItem);
                       const seg = (label, list, value, key) => (

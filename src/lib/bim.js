@@ -10,7 +10,7 @@ import { SLAB, levelWallHeight, levelElevations } from './levels.js';
 import { userModel, modelName, modelHeight } from './usermodels.js';
 import { stairLayout, stairOptions } from './stairs.js';
 import { openingHeights, openingStyle, openingName } from './openings.js';
-import { FURNITURE, balconyRails, stairRails, arrivesInside } from './furniture.js';
+import { FURNITURE, balconyRails, stairRails, arrivesInside, parkingSpaces } from './furniture.js';
 import { floorFinish, WALL_PAINTS, facadeFinish } from './finishes.js';
 import { buildingOutline, ringArea, ringLength } from './outline.js';
 import { buildingRoofs, roofFaces, roofTrim } from './roof.js';
@@ -40,6 +40,7 @@ export const ITEM_CLASS = {
   hedge:    { ifc: 'IfcGeographicElement', type: 'USERDEFINED', h: 1.3 },
   paving:   { ifc: 'IfcSlab', type: 'USERDEFINED', h: 0.03 },
   path:     { ifc: 'IfcSlab', type: 'USERDEFINED', h: 0.05 },
+  parking:  { ifc: 'IfcSlab', type: 'USERDEFINED', h: 0.03 },
   note: null,
   dim: null,
   spot: null, // spot heights shape the ground; they are not objects
@@ -146,6 +147,7 @@ export function buildModel(project) {
       if (it.type === 'stairs') h = SH;
       if (it.type === 'column') h = top ? H : SH;
       if (it.type === 'lift') h = SH; // floor to floor: the stretch of shaft at this stop
+      if (it.type === 'parking') name = `Parking, ${parkingSpaces(it, it.w * S)} spaces`;
       // Trees: about 1.4 times as tall as the crown is wide (conifers 2.5 times), as in 3D.
       if (it.type === 'tree') h = Math.max(3, Math.min(it.w, it.d) * S * 1.4);
       if (it.type === 'conifer') h = Math.min(it.w, it.d) * S * 2.5;

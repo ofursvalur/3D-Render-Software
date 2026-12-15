@@ -129,6 +129,10 @@ export function buildSheets({ floors, ppm, title, paper = 'auto', scale = 'auto'
         else if (round) g.push(`<ellipse cx="0" cy="0" rx="${n(w / 2)}" ry="${n(d / 2)}"${it.type === 'tree' || it.type === 'conifer' || it.type === 'shrub' ? ' class="plant"' : it.type === 'lamp' ? ' class="solid"' : ''}/>`);
         else g.push(`<rect x="${n(-w / 2)}" y="${n(-d / 2)}" width="${n(w)}" height="${n(d)}"${it.type === 'column' ? ' class="solid"' : it.type === 'hedge' ? ` class="plant" rx="${n(Math.min(w, d) / 2)}"` : it.type === 'car' ? ` rx="${n(Math.min(w, d) * 0.22)}"` : ''}/>`);
         if (it.type === 'tree' || it.type === 'conifer') g.push(`<circle cx="0" cy="0" r="${n(Math.max(0.4, Math.min(w, d) * 0.04))}" class="solid"/>`);
+        if (it.type === 'parking') {
+          const sp = Math.max(1, it.spaces || Math.round(it.w / ppm / 2.5));
+          for (let i = 1; i < sp; i++) g.push(`<line x1="${n(-w / 2 + (i * w) / sp)}" y1="${n(-d / 2)}" x2="${n(-w / 2 + (i * w) / sp)}" y2="${n(d / 2 - 300)}"/>`);
+        }
         if (it.type === 'lift') {
           const dw = Math.min(w * 0.35, 500); // mm
           g.push(`<line x1="${n(-w / 2)}" y1="${n(-d / 2)}" x2="${n(w / 2)}" y2="${n(d / 2)}"/><line x1="${n(w / 2)}" y1="${n(-d / 2)}" x2="${n(-w / 2)}" y2="${n(d / 2)}"/>`);

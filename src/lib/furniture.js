@@ -34,6 +34,8 @@ export const FURNITURE = {
   person:   { name: 'Person',          icon: '🧍', w: 0.5, d: 0.35, h: 1.75, color: '#5a6b80', site: true },
   bench:    { name: 'Bench',           icon: '🪑', w: 1.8, d: 0.6,  h: 0.8, color: '#8c6a4f', site: true },
   path:     { name: 'Path',            icon: '〰', w: 1.2, d: 1.2,  h: 0.05, color: '#b9b5ad', site: true, drawn: true },
+  // A row of parking spaces, 2.5 × 5 m each, open at the front (the side you drive in from).
+  parking:  { name: 'Parking spaces',  icon: '🅿', w: 12.5, d: 5.0, h: 0.03, color: '#4d5054', site: true },
   lamp:     { name: 'Street lamp',     icon: '💡', w: 0.3, d: 0.3,  h: 4.0, color: '#3b3d42', site: true },
   // A spot height: the level of the ground at a point (item.level, metres). Three or more shape sloped ground.
   spot:     { name: 'Ground height',   icon: '⊕',  w: 1.1, d: 0.75, h: 0,   color: '#6b4a1f', site: true, note: true },
@@ -65,6 +67,9 @@ export function newItem(type, x, y, ppm, rot = 0, model = null) {
   const f = own ? model : FURNITURE[type];
   return { id: newId('f'), type, x, y, w: f.w * ppm, d: f.d * ppm, rot: norm(rot), ...(own ? { model: model.id } : {}) };
 }
+
+/** How many spaces a row of parking has (item.spaces, or one per 2.5 m of its width). w in metres. */
+export const parkingSpaces = (it, w) => Math.max(1, it.spaces || Math.round(w / 2.5));
 
 const norm = (deg) => ((Math.round(deg) % 360) + 360) % 360;
 export const rotateItem = (it, by = 90) => ({ ...it, rot: norm((it.rot || 0) + by) });
