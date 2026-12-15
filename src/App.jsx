@@ -12,7 +12,7 @@ import { FURNITURE, FURNITURE_TYPES, rotateItem, parkingSpaces } from './lib/fur
 import { TEMPLATES, WALL_DEFAULTS, templatePage, buildTemplate } from './lib/templates.js';
 import { selKey, selSet, selectAll, moveParts, rotateParts, copyParts, pasteParts, deleteParts } from './lib/selection.js';
 import { roomParts } from './lib/roomtools.js';
-import { fitFloor, transformFloor, thenTransform, wallBox } from './lib/align.js';
+import { fitFloor, transformFloor, thenTransform, wallBox, alignByWalls } from './lib/align.js';
 import { buildModel } from './lib/bim.js';
 import { writeIfc } from './lib/ifc.js';
 import { importIfc } from './lib/ifcimport.js';
@@ -52,6 +52,9 @@ function loadUserTemplates() {
   try { return JSON.parse(localStorage.getItem(TEMPLATE_KEY)) || []; } catch { return []; }
 }
 const storeUserTemplates = (list) => localStorage.setItem(TEMPLATE_KEY, JSON.stringify(list));
+
+/** Copies of walls or openings with ids of their own (one floor's copy must not share ids with another's). */
+const copyIds = (list, p = 'w') => list.map((x) => ({ ...x, id: newId(p) }));
 
 export default function App() {
   const [plan, setPlan] = useState(null);          // HTMLCanvasElement of the plan
@@ -167,6 +170,7 @@ export default function App() {
       const m = (px, dflt) => Math.round((px / s) * 100) / 100 || dflt;
       setThickM({ exterior: m(r.estimate.dominant, WALL_DEFAULTS.exterior), interior: m(r.estimate.thinnest, WALL_DEFAULTS.interior) });
       notify(`Found ${r.walls.length} walls, ${r.openings.filter((o) => o.type === 'door').length} doors and ${r.openings.filter((o) => o.type === 'window').length} windows.`);
+      return r;
     } catch (e) {
       console.error(e);
       notify('Detection failed: ' + e.message);
@@ -189,37 +193,89 @@ export default function App() {
     if (detectNow) {
       setCalibrated(false);
       setParams({ threshold: null, minThickness: null });
-      await runDetect({}, { keepScale: false, fresh: true });
+      return runDetect({}, { keepScale: false, fresh: true });
     }
+    return null;
   }, [runDetect]);
 
   // A PDF: choose the page, and the plan on it when the sheet has several; then read its walls from its lines.
   const [pdfPick, setPdfPick] = useState(null); // { doc, name, resolve }
-  const readPlan = useCallback(async (f) => {
-    if (!isPdfBytes(f.name, f.bytes)) { setBusy('Reading plan…'); return planToCanvas(f.name, f.bytes); }
+  // Resolves to [{ canvas, name, count }]: one plan, or (multi) several from one sheet, bottom floor first,
+  // count = how many floors each serves. null when cancelled.
+  const readPlan = useCallback(async (f, { multi = false } = {}) => {
+    if (!isPdfBytes(f.name, f.bytes)) { setBusy('Reading plan…'); return [{ canvas: await planToCanvas(f.name, f.bytes), name: null, count: 1 }]; }
     setBusy('Reading PDF…');
     const doc = await openPdf(f.bytes);
     setBusy('');
-    const choice = await new Promise((resolve) => setPdfPick({ doc, name: f.name, resolve }));
+    const choice = await new Promise((resolve) => setPdfPick({ doc, name: f.name, multi, resolve }));
     setPdfPick(null);
     if (!choice) return null;
     setBusy('Reading the walls from the drawing…');
-    return pdfPlan(doc, choice.page, choice.region);
+    const plans = [];
+    for (const p of choice.plans) {
+      const canvas = await pdfPlan(doc, choice.page, p.region, { scale: plans[0]?.canvas.pxPerPt });
+      plans.push({ canvas, name: p.name || null, count: p.count || 1 });
+    }
+    return plans;
   }, []);
+
+  /**
+   * The other plans of a sheet onto the floors above the ground floor (r0: what was found on it): each is
+   * detected, moved so its walls stand on those of the floor below (same scale: one sheet), and shown under
+   * its floor. Gaps between walls are closed on every floor. Starts the project again with all the floors.
+   */
+  const addSheetFloors = async (plans, r0) => {
+    const tidy = (walls, openings, s) => closeGaps(walls, findGaps(walls, openings, gapM * s));
+    const s0 = r0.pxPerMeter;
+    const lv = [];
+    const ground = tidy(r0.walls, r0.openings, s0);
+    for (let k = 0; k < plans[0].count; k++) lv.push(newLevel(k ? `${plans[0].name || levelName(0)} (${k + 1})` : plans[0].name || levelName(0), copyIds(ground), copyIds(r0.openings, 'o')));
+    let below = ground;
+    try {
+      for (let i = 1; i < plans.length; i++) {
+        setBusy(`Reading ${plans[i].name || `plan ${i + 1}`}…`);
+        const px = detectPixels(plans[i].canvas);
+        await engine.setImage(px.rgba, px.width, px.height, px.hints);
+        const r = await engine.detect({});
+        const walls = tidy(r.walls, r.openings, s0);
+        const { dx, dy } = alignByWalls(walls, below, 0.2 * s0);
+        const placed = transformFloor({ walls, openings: r.openings }, { s: 1, dx, dy });
+        const underlay = { src: plans[i].canvas.toDataURL('image/png'), name: plans[i].name || '', s: 1, dx, dy };
+        for (let k = 0; k < plans[i].count; k++) {
+          const name = plans[i].name ? (plans[i].count > 1 ? `${plans[i].name} (${k + 1})` : plans[i].name) : levelName(lv.length);
+          lv.push({ ...newLevel(name, copyIds(placed.walls), copyIds(placed.openings, 'o')), underlay });
+        }
+        below = placed.walls;
+      }
+    } finally {
+      const p0 = detectPixels(plans[0].canvas);
+      await engine.setImage(p0.rgba, p0.width, p0.height, p0.hints);
+    }
+    resetLevels(lv);
+    classifyNext.current = lv.map((_, i) => i);
+    notify(`${lv.length} floors made from ${plans.length} plans, each lined up on the floor below. Check each with the floor tabs, and the scale with Set scale.`);
+  };
+
+  const openSheet = useCallback(async (f) => {
+    const plans = await readPlan(f, { multi: true });
+    if (!plans) return;
+    const r0 = await loadCanvas(plans[0].canvas, f.name);
+    if (r0 && (plans.length > 1 || plans[0].count > 1)) await addSheetFloors(plans, r0);
+    setBusy('');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readPlan, loadCanvas, gapM]);
 
   const openPlan = useCallback(async (file) => {
     try {
       const f = file || (await pickPlanFile());
       if (!f) return;
-      const canvas = await readPlan(f);
-      if (!canvas) return;
-      await loadCanvas(canvas, f.name);
+      await openSheet(f);
     } catch (e) {
       console.error(e);
       notify('Could not open that file: ' + e.message);
       setBusy('');
     }
-  }, [loadCanvas, notify, readPlan]);
+  }, [notify, openSheet]);
 
   const openSample = useCallback(async () => {
     setBusy('Loading sample…');
@@ -288,10 +344,12 @@ export default function App() {
         if (cancelled) return;
         setRoomsAll(out);
         // After detection: mark walls exterior or interior from which side the outside is on.
-        const cl = classifyNext.current;
-        if (cl !== null && levels[cl] && out[cl]?.labels) {
-          classifyNext.current = null;
-          dispatch({ type: 'patch', level: cl, doc: { walls: classifyWalls(levels[cl].walls, out[cl].labels, plan.width, plan.height) } });
+        const pending = classifyNext.current === null ? [] : [].concat(classifyNext.current);
+        const ready = pending.filter((cl) => levels[cl] && out[cl]?.labels);
+        if (ready.length) {
+          const left = pending.filter((cl) => !ready.includes(cl));
+          classifyNext.current = left.length ? left : null;
+          for (const cl of ready) dispatch({ type: 'patch', level: cl, doc: { walls: classifyWalls(levels[cl].walls, out[cl].labels, plan.width, plan.height) } });
         }
       } catch (e) { console.error(e); }
     }, 60);
@@ -369,7 +427,7 @@ export default function App() {
     const at = li;
     setBusy(`Detecting walls on the plan for ${doc.name}…`);
     try {
-      const canvas = await readPlan(f);
+      const canvas = (await readPlan(f))?.[0]?.canvas;
       if (!canvas) { setBusy(''); return; }
       setBusy(`Detecting walls on the plan for ${doc.name}…`);
       const px = detectPixels(canvas);
@@ -1648,7 +1706,7 @@ export default function App() {
             notify(`Scale set: 1 m = ${(measure.px / m).toFixed(1)} px`);
           }} />
       )}
-      {pdfPick && <PdfPicker doc={pdfPick.doc} name={pdfPick.name} onDone={pdfPick.resolve} />}
+      {pdfPick && <PdfPicker doc={pdfPick.doc} name={pdfPick.name} multi={pdfPick.multi} onDone={pdfPick.resolve} />}
       {askNewDrawing && (
         <NewDrawingModal
           userTemplates={userTemplates} onDeleteTemplate={deleteTemplate}
@@ -1784,16 +1842,18 @@ function Slider({ label, value, min, max, step, onChange, fmt = (v) => v, auto, 
 
 /** Change the drawing page's size, and choose where the new (or removed) space goes. */
 /**
- * Choosing what to read from a PDF: its page (when it has several), then, on a sheet with several plans,
- * a box around the one wanted. onDone({ page, region }) with region in page points (null: the whole page),
- * or onDone(null) to cancel.
+ * Choosing what to read from a PDF: its page (when it has several), then a box round each plan wanted.
+ * multi: a sheet with several floors: each box is a floor (bottom first), with a name and how many floors it
+ * serves (a "2.–3. hæð" plan: 2). onDone({ page, plans: [{ region, name, count }] }) with regions in page
+ * points (null: the whole page), or onDone(null) to cancel.
  */
-function PdfPicker({ doc, name, onDone }) {
+function PdfPicker({ doc, name, multi = false, onDone }) {
   const n = doc.numPages;
   const [page, setPage] = useState(n === 1 ? 1 : null);
   const [thumbs, setThumbs] = useState([]);
   const [view, setView] = useState(null); // { url, scale, cw, ch }: the chosen page, drawn
-  const [box, setBox] = useState(null);   // [x0, y0, x1, y1] in the drawn page's pixels
+  const [boxes, setBoxes] = useState([]); // [{ r: [x0, y0, x1, y1] in the drawn page's pixels, name, count }]
+  const [dragBox, setDragBox] = useState(null);
   const drag = useRef(null);
   const imgRef = useRef(null);
   useEffect(() => {
@@ -1812,7 +1872,7 @@ function PdfPicker({ doc, name, onDone }) {
   useEffect(() => {
     if (!page) return undefined;
     let live = true;
-    setView(null); setBox(null);
+    setView(null); setBoxes([]);
     pdfPageCanvas(doc, page, 1800).then((r) => { if (live) setView({ url: r.canvas.toDataURL(), scale: r.scale, cw: r.canvas.width, ch: r.canvas.height }); });
     return () => { live = false; };
   }, [doc, page]);
@@ -1820,14 +1880,27 @@ function PdfPicker({ doc, name, onDone }) {
     const r = imgRef.current.getBoundingClientRect();
     return [Math.max(0, Math.min(view.cw, ((e.clientX - r.left) / r.width) * view.cw)), Math.max(0, Math.min(view.ch, ((e.clientY - r.top) / r.height) * view.ch))];
   };
-  const down = (e) => { e.preventDefault(); const p = at(e); drag.current = p; setBox([...p, ...p]); };
-  const move = (e) => { if (drag.current) { const p = at(e); setBox([drag.current[0], drag.current[1], p[0], p[1]]); } };
-  const up = () => { drag.current = null; setBox((b) => (b && Math.abs(b[2] - b[0]) > 20 && Math.abs(b[3] - b[1]) > 20 ? b : null)); };
-  const done = (useBox) => {
-    const b = useBox && box ? [Math.min(box[0], box[2]), Math.min(box[1], box[3]), Math.max(box[0], box[2]), Math.max(box[1], box[3])].map((v) => v / view.scale) : null;
-    onDone({ page, region: b });
+  const down = (e) => { e.preventDefault(); const p = at(e); drag.current = p; setDragBox([...p, ...p]); };
+  const move = (e) => { if (drag.current) { const p = at(e); setDragBox([drag.current[0], drag.current[1], p[0], p[1]]); } };
+  const up = () => {
+    if (!drag.current) return;
+    drag.current = null;
+    const b = dragBox;
+    setDragBox(null);
+    if (!b || Math.abs(b[2] - b[0]) < 20 || Math.abs(b[3] - b[1]) < 20) return;
+    const r = [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
+    setBoxes((list) => (multi ? [...list, { r, name: '', count: 1 }] : [{ r, name: '', count: 1 }]));
   };
+  const setBox = (i, patch) => setBoxes((list) => list.map((b, k) => (k === i ? { ...b, ...patch } : b)));
+  const moveBox = (i, by) => setBoxes((list) => { const l = [...list], j = i + by; if (j < 0 || j >= l.length) return l; [l[i], l[j]] = [l[j], l[i]]; return l; });
+  // Default names, counting floors from the ground floor up.
+  const names = [];
+  let floor = 0;
+  for (const b of boxes) { names.push(b.name || (b.count > 1 ? `${levelName(floor)} – ${levelName(floor + b.count - 1)}` : levelName(floor))); floor += b.count; }
+  const done = (whole) => onDone({ page, plans: whole ? [{ region: null, name: null, count: 1 }] : boxes.map((b, i) => ({ region: b.r.map((v) => v / view.scale), name: b.name || (boxes.length > 1 ? names[i] : null), count: b.count })) });
   const pct = (v, of) => `${(v / of) * 100}%`;
+  const boxStyle = (r) => ({ left: pct(r[0], view.cw), top: pct(r[1], view.ch), width: pct(r[2] - r[0], view.cw), height: pct(r[3] - r[1], view.ch) });
+  const floors = boxes.reduce((t, b) => t + b.count, 0);
   return (
     <div className="modal-bg" onMouseDown={() => onDone(null)}>
       <div className="modal pdf-modal" onMouseDown={(e) => e.stopPropagation()} onMouseMove={move} onMouseUp={up}>
@@ -1840,21 +1913,45 @@ function PdfPicker({ doc, name, onDone }) {
           </div>
           <div className="modal-actions"><button onClick={() => onDone(null)}>Cancel</button></div>
         </>) : (<>
-          <h2>Which plan on page {page}?</h2>
-          <p>Drag a box round the plan you want, with a little space round it. A sheet often has several floors side by side; take one at a time (open the PDF again for the next, or use <i>Plan for Floor 1 from a file</i>). Walls are read from the drawing's own lines when it was made in a CAD program.</p>
+          <h2>{multi ? `Which plans on page ${page}?` : `Which plan on page ${page}?`}</h2>
+          <p>{multi
+            ? <>Drag a box round each plan you want, with a little space round it, <b>from the bottom floor up</b>. Each box becomes a floor; below, name it and say how many floors it is the plan for (2 for a "2.–3. hæð" plan). The floors are lined up on one another by their walls.</>
+            : 'Drag a box round the plan you want, with a little space round it.'} Walls are read from the drawing's own lines when it was made in a CAD program.</p>
           <div className="pdf-sheet">
             {view ? (
               <div className="pdf-sheet-inner" onMouseDown={down}>
                 <img ref={imgRef} src={view.url} alt={`Page ${page}`} draggable={false} />
-                {box && <div className="pdf-box" style={{ left: pct(Math.min(box[0], box[2]), view.cw), top: pct(Math.min(box[1], box[3]), view.ch), width: pct(Math.abs(box[2] - box[0]), view.cw), height: pct(Math.abs(box[3] - box[1]), view.ch) }} />}
+                {boxes.map((b, i) => <div key={i} className="pdf-box" style={boxStyle(b.r)}><span className="pdf-box-n">{multi ? `${i + 1}. ${names[i]}` : ''}</span></div>)}
+                {dragBox && <div className="pdf-box" style={boxStyle([Math.min(dragBox[0], dragBox[2]), Math.min(dragBox[1], dragBox[3]), Math.max(dragBox[0], dragBox[2]), Math.max(dragBox[1], dragBox[3])])} />}
               </div>
             ) : <p className="muted small">Drawing page {page}…</p>}
           </div>
+          {multi && boxes.length > 0 && (
+            <table className="pdf-floors">
+              <thead><tr><th>#</th><th>Floor name</th><th>Floors it is the plan for</th><th /></tr></thead>
+              <tbody>
+                {boxes.map((b, i) => (
+                  <tr key={i}>
+                    <td>{i + 1}</td>
+                    <td><input type="text" value={b.name} placeholder={names[i]} onChange={(e) => setBox(i, { name: e.target.value })} /></td>
+                    <td><input type="number" min={1} max={20} value={b.count} onChange={(e) => setBox(i, { count: Math.max(1, Math.min(20, Math.round(+e.target.value) || 1)) })} /></td>
+                    <td className="pdf-row-btns">
+                      <button title="Make it a lower floor" onClick={() => moveBox(i, -1)} disabled={i === 0}>↑</button>
+                      <button title="Make it a higher floor" onClick={() => moveBox(i, 1)} disabled={i === boxes.length - 1}>↓</button>
+                      <button title="Remove this box" onClick={() => setBoxes((l) => l.filter((_, k) => k !== i))}>✕</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
           <div className="modal-actions">
             {n > 1 && <button onClick={() => setPage(null)}>← Other page</button>}
             <button onClick={() => onDone(null)}>Cancel</button>
-            <button onClick={() => done(false)} disabled={!view}>Whole page</button>
-            <button className="primary" onClick={() => done(true)} disabled={!box}>Use the plan in the box</button>
+            <button onClick={() => done(true)} disabled={!view}>Whole page</button>
+            <button className="primary" onClick={() => done(false)} disabled={!boxes.length}>
+              {floors > 1 ? `Make ${floors} floors` : 'Use the plan in the box'}
+            </button>
           </div>
         </>)}
       </div>

@@ -95,15 +95,15 @@ export async function pdfPageCanvas(doc, n, maxSide) {
  * A plan drawn in CAD (walls as dark shapes) also gets canvas.detect: a clean drawing of just its walls, the
  * same size, for detection to read instead of the picture ({ rgba, width, height, hints }).
  */
-export async function pdfPlan(doc, n, region = null) {
+export async function pdfPlan(doc, n, region = null, { scale: fixed = null } = {}) {
   const page = await doc.getPage(n);
   const vp1 = page.getViewport({ scale: 1 });
   const full = [0, 0, vp1.width, vp1.height];
   const R = region || full;
   const ol = await page.getOperatorList();
-  const img = wallImage(shapesFromOps(ol.fnArray, ol.argsArray, pdfjs.OPS, vp1.transform), R, { page: full, pxPerWall: 10 });
+  const img = wallImage(shapesFromOps(ol.fnArray, ol.argsArray, pdfjs.OPS, vp1.transform), R, { page: full, pxPerWall: 10, scale: fixed });
   // Without walls drawn as shapes (a scan saved as PDF): the picture of the region, as before.
-  const scale = img ? img.scale : MAX_SIDE / Math.max(R[2] - R[0], R[3] - R[1]);
+  const scale = img ? img.scale : fixed || MAX_SIDE / Math.max(R[2] - R[0], R[3] - R[1]);
   const vp = page.getViewport({ scale, offsetX: -R[0] * scale, offsetY: -R[1] * scale });
   const c = document.createElement('canvas');
   c.width = img ? img.width : Math.round((R[2] - R[0]) * scale);
@@ -112,6 +112,7 @@ export async function pdfPlan(doc, n, region = null) {
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, c.width, c.height);
   await page.render({ canvasContext: ctx, viewport: vp, canvas: c }).promise;
+  c.pxPerPt = scale; // plans from one sheet are all drawn at this scale
   if (img) {
     const rgba = new Uint8ClampedArray(img.width * img.height * 4);
     for (let i = 0; i < img.gray.length; i++) { const v = img.gray[i]; rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = v; rgba[i * 4 + 3] = 255; }

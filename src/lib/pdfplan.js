@@ -98,12 +98,13 @@ export function wallStyle(shapes, region = null) {
  * Returns { gray (Uint8Array, 0 = wall), width, height, scale (px per page point), t, ink } or null when the
  * page has no walls drawn as shapes.
  */
-export function wallImage(shapes, region = null, { pxPerWall = 6, maxSide = 4000, page = null } = {}) {
+export function wallImage(shapes, region = null, { pxPerWall = 6, maxSide = 4000, page = null, scale = null } = {}) {
   const style = wallStyle(shapes, region);
   if (!style) return null;
   const { ink, t } = style;
   const R = region || page || bbox(shapes.flatMap((s) => s.pts));
-  const S = Math.min(pxPerWall / t, maxSide / Math.max(R[2] - R[0], R[3] - R[1]));
+  // scale (px per point) given: the same for every plan taken from one sheet, so floors match.
+  const S = scale || Math.min(pxPerWall / t, maxSide / Math.max(R[2] - R[0], R[3] - R[1]));
   const W = Math.ceil((R[2] - R[0]) * S), H = Math.ceil((R[3] - R[1]) * S);
   const mask = new Uint8Array(W * H);
   const P = ([x, y]) => [(x - R[0]) * S, (y - R[1]) * S];

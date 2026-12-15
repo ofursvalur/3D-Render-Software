@@ -62,3 +62,20 @@ test('PDF plan: shapes read from pdf.js operators, with their transform and colo
   assert.equal(s[1].curved, true, 'a curve (lettering, door swings)');
   assert.equal(s[1].stroke, true);
 });
+
+test('floors from one sheet line up by their walls, even when one floor is larger or set back', async () => {
+  const { alignByWalls } = await import('../src/lib/align.js');
+  const W = (x1, y1, x2, y2) => ({ x1, y1, x2, y2, thickness: 10 });
+  // Below: a 600 × 300 block with a stair core and walls between flats.
+  const below = [W(0, 0, 600, 0), W(600, 0, 600, 300), W(600, 300, 0, 300), W(0, 300, 0, 0),
+    W(200, 0, 200, 300), W(400, 0, 400, 300), W(270, 100, 330, 100), W(330, 100, 330, 200), W(270, 200, 330, 200)];
+  // Above, drawn elsewhere on the sheet (moved by 1234, −567): set back 100 at the right end, a terrace edge
+  // beyond it, and the same core and dividing walls.
+  const shift = (w, dx, dy) => ({ ...w, x1: w.x1 + dx, x2: w.x2 + dx, y1: w.y1 + dy, y2: w.y2 + dy });
+  const above = [W(0, 0, 500, 0), W(500, 0, 500, 300), W(500, 300, 0, 300), W(0, 300, 0, 0),
+    W(200, 0, 200, 300), W(400, 0, 400, 300), W(270, 100, 330, 100), W(330, 100, 330, 200), W(270, 200, 330, 200), W(500, 340, 600, 340)]
+    .map((w) => shift(w, 1234, -567));
+  const a = alignByWalls(above, below, 10);
+  assert.ok(Math.abs(a.dx + 1234) <= 3 && Math.abs(a.dy - 567) <= 3, `moved back by (${a.dx}, ${a.dy})`);
+  assert.ok(a.score > 0.8);
+});
